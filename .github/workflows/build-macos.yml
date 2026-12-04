@@ -49,6 +49,11 @@ on:
         description: Include the Xiaomi fingerprint runtime (needs the stock fpcsheng.mbn/keymint.mbn in <repo>/firmware/qcom/sm8550/sheng)
         type: boolean
         default: false
+      kernel_extra_cflags:
+        description: Extra CFLAGS appended to the XNU build (e.g. -Oz); empty keeps the pinned default
+        type: string
+        default: ''
+
 
 permissions:
   contents: read
@@ -477,10 +482,39 @@ jobs:
           print(touched, 'file(s) patched')
           PY
 
+      - name: Apply kernel size flags
+        if: inputs.kernel_extra_cflags != ''
+        run: |
+          warn="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding"
+          echo "XNU_EXTRA_CFLAGS=${{ inputs.kernel_extra_cflags }} $warn" >> "$GITHUB_ENV"
+          echo "XNU_EXTRA_CFLAGS=${{ inputs.kernel_extra_cflags }} (plus pinned warning suppressions)"
+
       - name: Build image set and firmware
         id: build-images
         working-directory: device
-        run: scripts/package.sh --os macos-27 --uefi ../uefi-sheng
+        run: |
+          set +e
+          scripts/package.sh --os macos-27 --uefi ../uefi-sheng
+          status=$?
+          if [ $status -ne 0 ]; then
+            echo "=== build failed (exit $status): collecting prelink diagnostics ==="
+            xcodebuild -version 2>&1 | head -3
+            xcrun --sdk iphoneos --show-sdk-version 2>&1 | head -1
+            clang --version 2>&1 | head -2
+            ls -d /Applications/Xcode*.app 2>/dev/null
+            echo "XNU_EXTRA_CFLAGS=${XNU_EXTRA_CFLAGS:-<unset>}"
+            kernel=$(find ../UniXNU/out -name 'mach.development.bcm2837.unstripped.noctf' -print -quit 2>/dev/null)
+            echo "native kernel: ${kernel:-<not found>}"
+            if [ -n "$kernel" ]; then
+              ls -l "$kernel"
+              echo "--- segment sections (segname/sectname/size) ---"
+              otool -l "$kernel" 2>/dev/null | grep -E '^ +(segname|sectname|size) ' | head -90
+              echo "--- size -m ---"
+              size -m "$kernel" 2>/dev/null | head -25
+            fi
+            echo "=== end prelink diagnostics ==="
+          fi
+          exit $status
 
       - name: Build root storage
         if: inputs.root_storage
