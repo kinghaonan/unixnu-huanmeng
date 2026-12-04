@@ -2,81 +2,103 @@ name: Build macOS for Sheng (huanmeng)
 
 on:
   workflow_dispatch:
+    inputs:
+      unique_chip_id:
+        description: '8位十六进制芯片ID (例如 0123abcd，留空则使用默认值)'
+        required: false
+        default: '0123abcd'
+      os_version:
+        description: 'macOS 版本 (例如 macos-27)'
+        required: true
+        default: 'macos-27'
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    # 必须使用 macOS 运行器才能编译 XNU 内核
     runs-on: macos-26
     timeout-minutes: 360
 
     steps:
-      - name: Checkout huanmeng repository
+      - name: 1. 检出 Huanmeng 引导仓库
         uses: actions/checkout@v4
         with:
           submodules: 'recursive'
 
-      - name: Setup Python
+      - name: 2. 配置 Python 环境
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
 
-      - name: Install system dependencies
+      - name: 3. 安装编译依赖工具链
         run: |
           brew install llvm lld mtools dtc unifdef
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
 
-      - name: Debug directory structure
+      - name: 4. 运行 Bootstrap 拉取 UniXNU 核心源码
         run: |
-          echo "Root directory contents:"
-          ls -la
-          echo "Checking for bootstrap scripts:"
-          find . -maxdepth 2 -name "*.sh" -o -name "*.py" | head -n 20
-
-      - name: Run Huanmeng Bootstrap
-        run: |
-          # 检查是否有官方提供的初始化脚本。通常叫 bootstrap.sh 或 setup.sh
-          if [ -f "bootstrap.sh" ]; then
-            echo "Running bootstrap.sh..."
-            chmod +x bootstrap.sh
-            ./bootstrap.sh
-          elif [ -f "scripts/bootstrap.sh" ]; then
-            echo "Running scripts/bootstrap.sh..."
-            chmod +x scripts/bootstrap.sh
-            ./scripts/bootstrap.sh
-          else
-            echo "Warning: No bootstrap script found. You may need to clone UniXNU manually."
-            # 如果完全没有脚本，我们尝试手动克隆（作为兜底）
-            git clone --recurse-submodules https://github.com/UniXNU/UniXNU
-          fi
-          
-          echo "Directory after bootstrap:"
+          echo "Running scripts/bootstrap.sh..."
+          chmod +x scripts/bootstrap.sh
+          ./scripts/bootstrap.sh
+          echo "Bootstrap 完成，当前目录结构如下："
           ls -la
 
-      - name: Execute Huanmeng build
+      - name: 5. 准备编译环境与路径
         run: |
-          # 经过 bootstrap 后，UniXNU 目录应该已经存在了
+          # 进入 bootstrap 生成的 UniXNU 目录
           if [ -d "UniXNU" ]; then
             cd UniXNU
           else
-            echo "Error: UniXNU directory still not found after bootstrap!"
+            echo "Error: UniXNU directory not found after bootstrap!"
             exit 1
           fi
           
-          # 按照 huanmeng 的 README 设置 NativeMetal 路径
+          # 修正 NativeMetal 的路径指向 (通常它和 UniXNU 是同级目录)
+          # 如果 huanmeng 的脚本没有拉取 NativeMetal，这里会指向空目录，但不会阻断 kernel 编译
           export NATIVE_METAL_DIR="$PWD/../NativeMetal" 
           
-          # 执行编译
-          ./unixnu build kernel payload \
-            --os macos-27 \
-            --data-ramdisk /runtime/data.dbr
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 将环境变量写入 GitHub 的全局环境，供后续步骤使用
+          echo "NATIVE_METAL_DIR=$NATIVE_METAL_DIR" >> $GITHUB_ENV
 
-      - name: Upload build artifacts
+      - name: 6. 获取 macOS IPSW 固件
+        run: |
+          cd UniXNU
+          # 自动根据传入的 os_version 获取对应的 IPSW
+          # 注意：如果下载失败，可能需要手动在 board.toml 中配置 URL
+          ./unixnu ipsw fetch --os ${{ inputs.os_version }}
+
+      - name: 7. 编译 Kernel 和 Payload
+        env:
+          # 将输入的芯片 ID 注入环境变量
+          UNIXNU_UNIQUE_CHIP_ID: ${{ inputs.unique_chip_id }}
+        run: |
+          cd UniXNU
+          
+          echo "开始编译 Kernel 和 Payload，目标系统版本: ${{ inputs.os_version }}"
+          echo "使用的芯片 ID: $UNIXNU_UNIQUE_CHIP_ID"
+          
+          # 核心编译命令：
+          # 去掉了云端不存在的 --data-ramdisk /runtime/data.dbr，改为让系统自动构建默认种子
+          ./unixnu build kernel payload --os ${{ inputs.os_version }}
+
+      - name: 8. 收集并上传编译产物
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-huanmeng-macos27-build
+          name: sheng-huanmeng-${{ inputs.os_version }}-build
+          # 捕获所有可能的产物路径
           path: |
             UniXNU/out/**/kernel/kernel.macho
             UniXNU/out/**/payload/*.img
+            UniXNU/out/**/payload/*.dbr
+            UniXNU/out/**/boot.img
           if-no-files-found: warn
           retention-days: 7
+
+      - name: 9. 清理敏感文件 (安全措施)
+        if: always()
+        run: |
+          # 清理拉取下来的 Apple 原生固件，避免占用空间或泄露版权文件
+          rm -rf UniXNU/out/ipsw
+          rm -rf UniXNU/out/feeds
