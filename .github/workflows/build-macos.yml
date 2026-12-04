@@ -203,7 +203,7 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd
+          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw
           {
             echo "$HOME/.cargo/bin"
             echo "/opt/homebrew/opt/bison/bin"
@@ -247,8 +247,9 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
 
       # tools/source-lock.json pins FreeBSD by the moving branch "releng/15.1", so a fresh
-      # clone resolves to today's branch tip instead of the locked commit. Seed that one
-      # source at its exact revision; the checker only clones when the directory is absent.
+      # clone resolves to today's branch tip instead of the locked commit. Seed that source at
+      # its exact revision in the layout tools/fetch-sources.py expects: a cone-mode sparse
+      # checkout (the script later calls "git sparse-checkout add" and needs it initialised).
       - name: Seed pinned FreeBSD sources
         run: |
           python3 - <<'PY'
@@ -263,58 +264,59 @@ jobs:
           source = lock['freebsd']
           commit, ref, url = source['commit'], source['ref'], source['url']
           directory = wifi / 'deps' / 'freebsd'
+          sparse_file = directory / '.git' / 'info' / 'sparse-checkout'
 
-          def git(*arguments, check=True):
-              result = subprocess.run(['git', '-C', str(directory), *arguments],
-                                      capture_output=True, text=True)
+          def run(arguments, cwd=directory, check=True):
+              result = subprocess.run(['git', *arguments], cwd=cwd, capture_output=True, text=True)
               if check and result.returncode:
-                  return None
-              return result.stdout.strip()
+                  raise SystemExit(f"git {' '.join(arguments)} failed: {result.stderr.strip()[-400:]}")
+              return result
 
-          if directory.exists():
-              head = git('rev-parse', 'HEAD', check=False)
-              if head == commit:
-                  print(f'freebsd: already at {commit[:12]}')
-              else:
-                  print(f'freebsd: reseeding (found {head[:12] or "nothing"})')
+          def head():
+              result = run(['rev-parse', 'HEAD'], check=False)
+              return result.stdout.strip() if result.returncode == 0 else ''
+
+          if directory.exists() and head() == commit:
+              print(f'freebsd: already at {commit[:12]}')
+              if not sparse_file.is_file():
+                  run(['sparse-checkout', 'init', '--cone'])
+                  run(['checkout', '-q', '--detach', commit])
+          else:
+              if directory.exists():
+                  print(f'freebsd: reseeding (found {head()[:12] or "nothing"})')
                   shutil.rmtree(directory)
-          if not directory.exists():
               directory.mkdir(parents=True)
-              for command in (('init', '-q'),):
-                  subprocess.run(['git', *command], cwd=directory, check=True)
-              subprocess.run(['git', 'remote', 'add', 'origin', url], cwd=directory, check=True)
+              run(['init', '-q'])
+              run(['remote', 'add', 'origin', url])
+              run(['sparse-checkout', 'init', '--cone'])
               attempts = [
-                  ('direct shallow fetch of the locked commit',
+                  ('shallow fetch of the locked commit',
                    ['fetch', '--depth', '1', '--filter=blob:none', 'origin', commit]),
-                  ('shallow fetch of the branch', 
+                  ('shallow fetch of the branch',
                    ['fetch', '--depth', '1', '--filter=blob:none', 'origin', f'refs/heads/{ref}']),
-                  ('full blobless fetch of the branch',
+                  ('blobless fetch of the branch',
                    ['fetch', '--filter=blob:none', 'origin', f'refs/heads/{ref}']),
-                  ('full fetch of the repository',
+                  ('blobless fetch of the repository',
                    ['fetch', '--filter=blob:none', 'origin']),
               ]
               fetched = False
               for label, arguments in attempts:
-                  result = subprocess.run(['git', *arguments], cwd=directory,
-                                          capture_output=True, text=True)
+                  result = run(arguments, check=False)
                   if result.returncode:
-                      print(f'freebsd: {label} failed: {result.stderr.strip().splitlines()[-1][:160]}')
+                      tail = (result.stderr.strip().splitlines() or ['?'])[-1][:160]
+                      print(f'freebsd: {label} failed: {tail}')
                       continue
-                  has_commit = subprocess.run(
-                      ['git', 'cat-file', '-e', f'{commit}^{{commit}}'], cwd=directory,
-                      capture_output=True).returncode == 0
-                  print(f'freebsd: {label} ok, commit present={has_commit}')
-                  if has_commit:
+                  present = run(['cat-file', '-e', f'{commit}^{{commit}}'], check=False).returncode == 0
+                  print(f'freebsd: {label} ok (commit present={present})')
+                  if present:
                       fetched = True
                       break
               if not fetched:
                   raise SystemExit(f'freebsd: could not obtain {commit}')
-              subprocess.run(['git', 'checkout', '-q', '--detach', commit], cwd=directory, check=True)
-              actual = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=directory,
-                                      capture_output=True, text=True).stdout.strip()
-              if actual != commit:
-                  raise SystemExit(f'freebsd: at {actual}, expected {commit}')
-              print(f'freebsd: ready at {actual[:12]}')
+              run(['checkout', '-q', '--detach', commit])
+              if head() != commit:
+                  raise SystemExit(f'freebsd: at {head()}, expected {commit}')
+              print(f'freebsd: ready at {commit[:12]}')
 
           supplicant = lock['supplicant']
           archive = wifi / 'deps' / supplicant['archive']
