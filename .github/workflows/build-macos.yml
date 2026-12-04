@@ -33,6 +33,10 @@ on:
         description: uefi-sheng ref (commit pinned by the manifest)
         type: string
         default: 1f116c586fddd35162da7ecb3cf391cdc64bc436
+      native_metal_ref:
+        description: NativeMetal ref (commit pinned by the manifest; the 2077 branch no longer exists)
+        type: string
+        default: 20258a05af5c5648b0feb28f51e0792678073c11
       use_forks:
         description: Clone the fork owner instead of the UniXNU upstream org
         type: boolean
@@ -57,6 +61,7 @@ jobs:
       UNIXNU_IPSW_JOBS: 16
       HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
+      NATIVE_METAL_DIR: ${{ github.workspace }}/NativeMetal
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
     steps:
@@ -152,6 +157,17 @@ jobs:
             git -C "$parent" submodule update --init --recursive --jobs 8
           done
 
+      # NativeMetal is a top-level repository in the manifest, not a submodule of UniXNU and
+      # not a feed, so nothing fetches it: build-native-metal-plugin.py reads NATIVE_METAL_DIR.
+      - name: Check out NativeMetal
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.owner.outputs.owner }}/NativeMetal
+          ref: ${{ inputs.native_metal_ref }}
+          path: NativeMetal
+          fetch-depth: 0
+          submodules: false
+
       - name: Report pinned revisions
         run: |
           for repo in device UniXNU uefi-sheng; do
@@ -178,6 +194,32 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
+
+      - name: Refresh pinned translator checkout
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, shutil, subprocess
+          from pathlib import Path
+          core = Path('UniXNU')
+          pins = core / 'scripts/data/gpu-metal-vulkan-inputs.json'
+          source = core / 'out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/gpu-reference/metal2vulkan'
+          if not pins.is_file() or not source.exists():
+              raise SystemExit(0)
+          pin = json.loads(pins.read_text())['translator']['commit']
+          patches = sorted((core / 'drivers/AdrenoMetal/bridge/patches').glob('*.patch'))
+          builder = core / 'scripts/build-adreno-metal-bridge.py'
+          digest = hashlib.sha256((pin + '\n').encode() + (builder.read_bytes() if builder.is_file() else b'')
+                                  + b''.join(path.read_bytes() for path in patches)).hexdigest()
+          stamp = source.with_name('unixnu-translator-patch.sha256')
+          if source.exists():
+              actual = subprocess.run(['git', '-C', str(source), 'rev-parse', 'HEAD'],
+                                      capture_output=True, text=True).stdout.strip()
+              if actual != pin or not stamp.is_file() or stamp.read_text().strip() != digest:
+                  print(f'translator {actual[:12]} != pin {pin[:12]}; dropping cached checkout')
+                  shutil.rmtree(source)
+          stamp.parent.mkdir(parents=True, exist_ok=True)
+          stamp.write_text(digest + '\n')
+          PY
 
       - name: Select Xcode toolchain
         env:
