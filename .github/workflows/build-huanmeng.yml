@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout huanmeng repository with submodules
+      - name: Checkout huanmeng repository
         uses: actions/checkout@v4
         with:
           submodules: 'recursive'
@@ -26,24 +26,42 @@ jobs:
 
       - name: Debug directory structure
         run: |
-          # 打印当前目录，确认仓库文件到底在哪里
-          pwd
+          echo "Root directory contents:"
+          ls -la
+          echo "Checking for bootstrap scripts:"
+          find . -maxdepth 2 -name "*.sh" -o -name "*.py" | head -n 20
+
+      - name: Run Huanmeng Bootstrap
+        run: |
+          # 检查是否有官方提供的初始化脚本。通常叫 bootstrap.sh 或 setup.sh
+          if [ -f "bootstrap.sh" ]; then
+            echo "Running bootstrap.sh..."
+            chmod +x bootstrap.sh
+            ./bootstrap.sh
+          elif [ -f "scripts/bootstrap.sh" ]; then
+            echo "Running scripts/bootstrap.sh..."
+            chmod +x scripts/bootstrap.sh
+            ./scripts/bootstrap.sh
+          else
+            echo "Warning: No bootstrap script found. You may need to clone UniXNU manually."
+            # 如果完全没有脚本，我们尝试手动克隆（作为兜底）
+            git clone --recurse-submodules https://github.com/UniXNU/UniXNU
+          fi
+          
+          echo "Directory after bootstrap:"
           ls -la
 
       - name: Execute Huanmeng build
         run: |
-          # 自动查找 unixnu 脚本的位置
-          if [ -f "./unixnu" ]; then
-            echo "Found unixnu in root directory."
-          elif [ -f "./UniXNU/unixnu" ]; then
-            echo "Found unixnu in UniXNU subdirectory."
+          # 经过 bootstrap 后，UniXNU 目录应该已经存在了
+          if [ -d "UniXNU" ]; then
             cd UniXNU
           else
-            echo "Error: Cannot find unixnu script!"
+            echo "Error: UniXNU directory still not found after bootstrap!"
             exit 1
           fi
           
-          # 设置 NativeMetal 路径。根据 huanmeng 的目录布局，它可能在同级目录
+          # 按照 huanmeng 的 README 设置 NativeMetal 路径
           export NATIVE_METAL_DIR="$PWD/../NativeMetal" 
           
           # 执行编译
@@ -58,8 +76,6 @@ jobs:
         with:
           name: sheng-huanmeng-macos27-build
           path: |
-            out/**/kernel/kernel.macho
-            out/**/payload/*.img
             UniXNU/out/**/kernel/kernel.macho
             UniXNU/out/**/payload/*.img
           if-no-files-found: warn
