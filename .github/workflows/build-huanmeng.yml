@@ -1,1 +1,55 @@
+name: Build macOS for Sheng (huanmeng)
 
+on:
+  workflow_dispatch: # 允许手动点击按钮触发
+
+jobs:
+  build:
+    # 关键配置：必须用 macOS 运行器，这是编译 XNU 内核和 payload 的唯一受支持环境
+    runs-on: macos-26
+    timeout-minutes: 360 # 设置足够长的超时，避免因为编译过久被终止
+
+    steps:
+      - name: Checkout huanmeng repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: 'recursive' # 必须拉取所有子模块（如 UniXNU, NativeMetal 等）
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install system dependencies
+        run: |
+          # 安装编译 XNU 和打包 payload 所需的基础工具链
+          brew install llvm lld mtools dtc unifdef
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      - name: Execute Huanmeng build
+        run: |
+          # 进入核心仓库目录并执行 huanmeng 自定义的编译命令
+          cd UniXNU
+          
+          # 设置 NativeMetal 的路径。huanmeng 的 manifest 通常将 NativeMetal 放在同级目录
+          # 如果实际路径有偏差，需要根据 repo 的 repos-sync.json 调整
+          export NATIVE_METAL_DIR="$PWD/../NativeMetal" 
+          
+          # 执行核心构建指令，目标平台为 macOS 27，并生成 kernel 和 payload
+          ./unixnu build kernel payload \
+            --os macos-27 \
+            --data-ramdisk /runtime/data.dbr
+        env:
+          # 如果编译过程需要 GitHub Token（如拉取私有 feed），在此注入
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-huanmeng-macos27-build
+          # 上传编译产物。路径需根据 out/ 目录的实际结构进行微调
+          path: |
+            UniXNU/out/**/kernel/kernel.macho
+            UniXNU/out/**/payload/*.img
+          if-no-files-found: warn
+          retention-days: 7
