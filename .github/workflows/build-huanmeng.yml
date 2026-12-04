@@ -225,6 +225,89 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
 
+      # tools/source-lock.json pins FreeBSD by the moving branch "releng/15.1", so a fresh
+      # clone resolves to today's branch tip instead of the locked commit. Seed that one
+      # source at its exact revision; the checker only clones when the directory is absent.
+      - name: Seed pinned FreeBSD sources
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, shutil, subprocess, urllib.request
+          from pathlib import Path
+
+          wifi = Path('device/drivers/Ath12kWifi')
+          lock_path = wifi / 'tools/source-lock.json'
+          if not lock_path.is_file():
+              raise SystemExit('source-lock.json not found; skipping')
+          lock = json.loads(lock_path.read_text())
+          source = lock['freebsd']
+          commit, ref, url = source['commit'], source['ref'], source['url']
+          directory = wifi / 'deps' / 'freebsd'
+
+          def git(*arguments, check=True):
+              result = subprocess.run(['git', '-C', str(directory), *arguments],
+                                      capture_output=True, text=True)
+              if check and result.returncode:
+                  return None
+              return result.stdout.strip()
+
+          if directory.exists():
+              head = git('rev-parse', 'HEAD', check=False)
+              if head == commit:
+                  print(f'freebsd: already at {commit[:12]}')
+              else:
+                  print(f'freebsd: reseeding (found {head[:12] or "nothing"})')
+                  shutil.rmtree(directory)
+          if not directory.exists():
+              directory.mkdir(parents=True)
+              for command in (('init', '-q'),):
+                  subprocess.run(['git', *command], cwd=directory, check=True)
+              subprocess.run(['git', 'remote', 'add', 'origin', url], cwd=directory, check=True)
+              attempts = [
+                  ('direct shallow fetch of the locked commit',
+                   ['fetch', '--depth', '1', '--filter=blob:none', 'origin', commit]),
+                  ('shallow fetch of the branch', 
+                   ['fetch', '--depth', '1', '--filter=blob:none', 'origin', f'refs/heads/{ref}']),
+                  ('full blobless fetch of the branch',
+                   ['fetch', '--filter=blob:none', 'origin', f'refs/heads/{ref}']),
+                  ('full fetch of the repository',
+                   ['fetch', '--filter=blob:none', 'origin']),
+              ]
+              fetched = False
+              for label, arguments in attempts:
+                  result = subprocess.run(['git', *arguments], cwd=directory,
+                                          capture_output=True, text=True)
+                  if result.returncode:
+                      print(f'freebsd: {label} failed: {result.stderr.strip().splitlines()[-1][:160]}')
+                      continue
+                  has_commit = subprocess.run(
+                      ['git', 'cat-file', '-e', f'{commit}^{{commit}}'], cwd=directory,
+                      capture_output=True).returncode == 0
+                  print(f'freebsd: {label} ok, commit present={has_commit}')
+                  if has_commit:
+                      fetched = True
+                      break
+              if not fetched:
+                  raise SystemExit(f'freebsd: could not obtain {commit}')
+              subprocess.run(['git', 'checkout', '-q', '--detach', commit], cwd=directory, check=True)
+              actual = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=directory,
+                                      capture_output=True, text=True).stdout.strip()
+              if actual != commit:
+                  raise SystemExit(f'freebsd: at {actual}, expected {commit}')
+              print(f'freebsd: ready at {actual[:12]}')
+
+          supplicant = lock['supplicant']
+          archive = wifi / 'deps' / supplicant['archive']
+          if not (archive.is_file() and hashlib.sha256(archive.read_bytes()).hexdigest() == supplicant['sha256']):
+              archive.parent.mkdir(parents=True, exist_ok=True)
+              print(f"downloading {supplicant['archive']}")
+              request = urllib.request.Request(supplicant['url'], headers={'User-Agent': 'unixnu-ci'})
+              with urllib.request.urlopen(request, timeout=180) as response, archive.open('wb') as output:
+                  shutil.copyfileobj(response, output)
+              if hashlib.sha256(archive.read_bytes()).hexdigest() != supplicant['sha256']:
+                  raise SystemExit('supplicant archive hash mismatch')
+              print('supplicant archive verified')
+          PY
+
       - name: Prepare installation
         working-directory: UniXNU
         run: |
