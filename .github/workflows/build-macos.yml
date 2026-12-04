@@ -45,6 +45,10 @@ on:
         description: Build the userdata root image (adds ~20 min)
         type: boolean
         default: true
+      fingerprint:
+        description: Include the Xiaomi fingerprint runtime (needs the stock fpcsheng.mbn/keymint.mbn in <repo>/firmware/qcom/sm8550/sheng)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -408,6 +412,44 @@ jobs:
       # The pinned NativeMetal sources use Metal types that newer SDKs declare
       # (e.g. MTLForwardProgressUsage). Patch them out only when the runner's SDK lacks
       # the symbol, keeping the method names and integer ABI intact.
+      # The fingerprint runtime needs the stock signed fpcsheng.mbn and keymint.mbn, which are
+      # proprietary and never committed upstream. Either drop them into
+      # firmware/qcom/sm8550/sheng of this repository and run with fingerprint=true, or let the
+      # build go out without the fingerprint app.
+      - name: Prepare fingerprint inputs
+        env:
+          WANT_FINGERPRINT: ${{ inputs.fingerprint }}
+        run: |
+          board=device/board.toml
+          if [ "$WANT_FINGERPRINT" = true ]; then
+            source_dir=firmware/qcom/sm8550/sheng
+            target=device/.cache/firmware/qcom/sm8550/sheng
+            mkdir -p "$target"
+            for name in fpcsheng.mbn keymint.mbn; do
+              if [ ! -f "$source_dir/$name" ]; then
+                echo "::error::fingerprint=true needs $source_dir/$name (stock signed TA from your own sheng dump)"
+                exit 1
+              fi
+              cp "$source_dir/$name" "$target/$name"
+            done
+            python3 device/scripts/stage-fingerprint-firmware.py .cache/fp-check --source "$target" \
+              || { echo '::error::fingerprint TA identity does not match firmware/fingerprint/manifest.json'; exit 1; }
+            echo "fingerprint runtime enabled with verified TAs"
+          else
+            python3 - "$board" <<'PY'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text()
+          marker = '"fingerprint" = true'
+          if marker not in text:
+              print('fingerprint already disabled or absent')
+          else:
+              path.write_text(text.replace(marker, '"fingerprint" = false', 1))
+              print('fingerprint runtime disabled for this build')
+          PY
+          fi
+
       - name: Apply Metal SDK compatibility shim
         run: |
           sdk=$(xcrun --sdk macosx --show-sdk-path)
