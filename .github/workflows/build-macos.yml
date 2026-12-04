@@ -541,7 +541,25 @@ jobs:
           target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
           cp "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" \
              "$target/package.manifest.json" "$target/runtime/data.dbr" artifacts/
-          cp "$target/tree/build/prime-list.txt" "$target/tree/build/prime-list.json" artifacts/
+          # prime-list.* only exists when the runtime step rebuilt the GPU addon; the addon carries
+          # its own copy in __DATA,__primelist, so these files are reference material, not a flash input.
+          for name in prime-list.txt prime-list.json; do
+            if [ -f "$target/tree/build/$name" ]; then
+              cp "$target/tree/build/$name" artifacts/
+            else
+              echo "::warning::$name missing (GPU addon carries its own primelist; not a flash input)"
+            fi
+          done
+          echo "--- tree/build contents ---"
+          ls -la "$target/tree/build" 2>/dev/null | head -20
+          if [ -f "$target/runtime/generated.json" ]; then
+            python3 - "$target/runtime/generated.json" <<'PY'
+          import json, os, sys
+          data = json.load(open(sys.argv[1]))
+          addon = data.get('gpu_addon')
+          print('generated gpu_addon:', addon, os.path.getsize(addon) if addon and os.path.isfile(addon) else '<missing>')
+          PY
+          fi
           if [ "$BUILD_ROOT_STORAGE" = true ]; then
             cp "$target/userdata/userdata-root.json" artifacts/
             zstd -T0 -3 --sparse "$target/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
