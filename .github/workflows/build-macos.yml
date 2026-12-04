@@ -108,6 +108,25 @@ jobs:
 
       # Only submodules that exist in the fork *with the pinned commit* are redirected;
       # every other submodule keeps the UniXNU upstream URL.
+      # A cached Meson build directory is only reusable together with the cross file that
+      # build-turnip-darwin.py writes next to it; restoring one without the other makes
+      # "meson --internal regenerate" abort, so drop whatever came back incomplete.
+      - name: Drop incomplete Meson build caches
+        run: |
+          tree=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree
+          drop() {
+            [ -d "$1" ] || return 0
+            if [ -n "$2" ] && [ ! -e "$2" ]; then
+              echo "dropping $1 (missing $2)"; rm -rf "$1"
+            elif [ -z "$2" ] && [ ! -f "$1/build.ninja" ] && [ ! -f "$1/CMakeCache.txt" ]; then
+              echo "dropping $1 (no configure output)"; rm -rf "$1"
+            fi
+          }
+          drop "$tree/build/mesa-tu-macos27"     "$tree/build/mesa-tu-macos27.cross"
+          drop "$tree/build/mesa-compiler-host"  ""
+          drop "$tree/build/adreno-metal-bridge" "$tree/build/adreno-metal-bridge/CMakeCache.txt"
+          drop "$tree/build/m2v-target"          "$tree/build/m2v-target/build.ninja"
+
       - name: Map submodules to available remotes
         if: inputs.use_forks
         env:
@@ -191,6 +210,8 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/adreno-metal-bridge
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/m2v-target
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-host
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/*.cross
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
@@ -443,6 +464,8 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/adreno-metal-bridge
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/m2v-target
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-host
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/*.cross
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
