@@ -70,12 +70,6 @@ jobs:
             echo 'owner=UniXNU' >> "$GITHUB_OUTPUT"
           fi
 
-      # Submodules point at github.com/UniXNU/<repo>; rewrite them to the fork so the
-      # huanmeng sync commits (and the drivers that only exist there) are reachable.
-      - name: Prefer fork remotes for submodules
-        if: inputs.use_forks
-        run: |
-          git config --global url."https://github.com/${{ inputs.fork_owner }}/".insteadOf "https://github.com/UniXNU/"
 
       - name: Check out workspace manifest
         uses: actions/checkout@v4
@@ -88,7 +82,7 @@ jobs:
           repository: ${{ steps.owner.outputs.owner }}/UniXNU-sheng
           ref: ${{ inputs.device_ref }}
           path: device
-          submodules: recursive
+          submodules: false
           fetch-depth: 0
 
       - name: Check out core sources
@@ -97,7 +91,7 @@ jobs:
           repository: ${{ steps.owner.outputs.owner }}/UniXNU
           ref: ${{ inputs.core_ref }}
           path: UniXNU
-          submodules: recursive
+          submodules: false
           fetch-depth: 0
 
       - name: Check out firmware sources
@@ -107,6 +101,57 @@ jobs:
           ref: ${{ inputs.uefi_ref }}
           path: uefi-sheng
           submodules: false
+
+      # Only submodules that exist in the fork *with the pinned commit* are redirected;
+      # every other submodule keeps the UniXNU upstream URL.
+      - name: Map submodules to available remotes
+        if: inputs.use_forks
+        env:
+          FORK_OWNER: ${{ inputs.fork_owner }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, urllib.request, urllib.error
+          fork = os.environ['FORK_OWNER']
+          token = os.environ.get('GITHUB_TOKEN', '')
+
+          def status(url):
+              request = urllib.request.Request(url, headers={'User-Agent': 'unixnu-ci', 'Authorization': 'Bearer ' + token})
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return response.status
+              except urllib.error.HTTPError as error:
+                  return error.code
+              except Exception:
+                  return 0
+
+          pins = {}
+          for parent in ('device', 'UniXNU'):
+              tree = subprocess.check_output(['git', '-C', parent, 'ls-tree', '-r', 'HEAD'], text=True)
+              for line in tree.splitlines():
+                  meta, path = line.split('\t', 1)
+                  mode, kind, sha = meta.split()
+                  if kind == 'commit':
+                      pins.setdefault(path.rsplit('/', 1)[-1], sha)
+
+          for name, sha in sorted(pins.items()):
+              if status(f'https://api.github.com/repos/{fork}/{name}') != 200:
+                  continue
+              if status(f'https://api.github.com/repos/{fork}/{name}/commits/{sha}') != 200:
+                  continue
+              upstream = f'https://github.com/UniXNU/{name}'
+              subprocess.run(['git', 'config', '--global',
+                              f'url.https://github.com/{fork}/{name}.insteadOf', upstream], check=True)
+              print(f'submodule {name} -> {fork}')
+          PY
+
+      - name: Check out submodules
+        run: |
+          for parent in device UniXNU; do
+            echo "== $parent"
+            git -C "$parent" submodule sync --recursive
+            git -C "$parent" submodule update --init --recursive --jobs 8
+          done
 
       - name: Report pinned revisions
         run: |
