@@ -405,6 +405,36 @@ jobs:
             python3 ../device/scripts/prepare-macos-install.py --reuse-policies
           fi
 
+      # The pinned NativeMetal sources use Metal types that newer SDKs declare
+      # (e.g. MTLForwardProgressUsage). Patch them out only when the runner's SDK lacks
+      # the symbol, keeping the method names and integer ABI intact.
+      - name: Apply Metal SDK compatibility shim
+        run: |
+          sdk=$(xcrun --sdk macosx --show-sdk-path)
+          headers="$sdk/System/Library/Frameworks/Metal.framework/Headers"
+          if grep -rqs 'MTLForwardProgressUsage' "$headers"; then
+            echo "SDK $sdk already declares MTLForwardProgressUsage; no shim needed"
+            exit 0
+          fi
+          echo "SDK $sdk lacks MTLForwardProgressUsage; patching NativeMetal sources"
+          python3 - <<'PY'
+          import pathlib
+          root = pathlib.Path('NativeMetal')
+          token = 'MTLForwardProgressUsage'
+          touched = 0
+          for path in root.rglob('*'):
+              if path.suffix not in ('.m', '.mm', '.h', '.hpp') or not path.is_file():
+                  continue
+              text = original = path.read_text(errors='surrogateescape')
+              if token in text:
+                  path.write_text(text.replace(token, 'NSUInteger'), errors='surrogateescape')
+                  print('patched', path, text.count(token), 'occurrence(s)')
+                  touched += 1
+          if not touched:
+              raise SystemExit(f'no {token} occurrence found; investigate instead of guessing')
+          print(touched, 'file(s) patched')
+          PY
+
       - name: Build image set and firmware
         id: build-images
         working-directory: device
