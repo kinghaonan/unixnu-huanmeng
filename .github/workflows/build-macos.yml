@@ -482,6 +482,26 @@ jobs:
           print(touched, 'file(s) patched')
           PY
 
+      # The device board.toml removes the macOS install entry ("12 GiB unit (local): payload.install is
+      # removed (no Data initialization entry in test payloads)"). A fresh userdata has a blank Data
+      # overlay, so the packaged payload needs that entry or the first boot stalls at PID 1.
+      - name: Restore macOS install entry
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('device/board.toml')
+          text = path.read_text()
+          old = '"remove" = ["payload.install", "payload.skip_setup_tool",'
+          new = '"remove" = ["payload.skip_setup_tool",'
+          if old in text:
+              path.write_text(text.replace(old, new, 1))
+              print('restored the macOS payload.install entry (Initialize macOS Data and boot)')
+          elif new in text:
+              print('macOS payload.install already present')
+          else:
+              raise SystemExit('macOS remove list not found in device/board.toml; inspect before building')
+          PY
+
       - name: Apply kernel size flags
         if: inputs.kernel_extra_cflags != ''
         run: |
@@ -541,6 +561,24 @@ jobs:
           target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
           cp "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" \
              "$target/package.manifest.json" "$target/runtime/data.dbr" artifacts/
+          # The HyperOS 3 ABL on this unit only hands control to an image whose os_version field is set
+          # (17.0.0, patch 2026-08). Leave the v0 header layout alone; only fill the field.
+          python3 - <<'PY'
+          import hashlib, struct
+          from pathlib import Path
+          image = Path('artifacts/boot.img')
+          data = bytearray(image.read_bytes())
+          if bytes(data[:8]) != b'ANDROID!':
+              raise SystemExit('boot.img: ANDROID! magic missing')
+          version = struct.unpack_from('<I', data, 40)[0]
+          before = struct.unpack_from('<I', data, 44)[0]
+          struct.pack_into('<I', data, 44, 0x220001A8)
+          image.write_bytes(data)
+          print(f'boot.img header_version={version} os_version {before:#010x} -> 0x220001a8')
+          print('sha256', hashlib.sha256(data).hexdigest())
+          PY
+          # Confirm the packaged payload keeps both menu entries.
+          grep -ac 'id = "install"' "$target/payload/payload.img" || echo "::warning::payload has no install entry"
           # prime-list.* only exists when the runtime step rebuilt the GPU addon; the addon carries
           # its own copy in __DATA,__primelist, so these files are reference material, not a flash input.
           for name in prime-list.txt prime-list.json; do
