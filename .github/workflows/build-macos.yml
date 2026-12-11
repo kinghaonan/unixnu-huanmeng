@@ -3,6 +3,19 @@ name: sheng macOS image build
 # Builds the macOS 27.3 flashable image set for Xiaomi Pad 6S Pro (sheng, SM8550, 12 GiB)
 # from the pinned workspace described by manifest/repos-sync.json.
 #
+# Pins below match manifest/repos-sync.json (synced 2026-12-10, sync_branch huanmeng/main;
+# latest milestone cd88bt-hazardsp-uche-on 19.06 Avg FPS / cd88bu-emptyelide-fastsub-on host-verified):
+#   UniXNU         77b6ba9f91412f4956ebbbb089c567cbd88dbff8
+#   UniXNU-sheng   25d8b33d33b6cc6dc2d2e89f2f6f9289558c9116
+#   uefi-sheng     1f116c586fddd35162da7ecb3cf391cdc64bc436
+#   NativeMetal    8a563a882c5ce6e5c9dd337d7d55296d0350c248
+#
+# Extra steps vs. the original workflow (from the sheng bring-up notes):
+#   - patch macOS kernel_args fingerprint=1->0 and touch-pen=1->0 (pre-launch hang / Pencil modal)
+#   - emit a header-v4 boot image (this unit's ABL rejects header v0); os_version=0x220001a8
+#   - optional: pack the payload into vendor_boot from your own stock template (vendor_boot=true)
+#   - optional: split userdata-root.img into <=640 MiB sparse segments for 32-bit fastboot (sparse_userdata=true)
+#
 # Why macOS: the XNU kernel stubs are compiled against the iPhoneOS SDK shipped with
 # Xcode, and scripts/import-sheng-uefi.py needs the macOS build of UEFIExtract.
 
@@ -24,11 +37,11 @@ on:
       device_ref:
         description: UniXNU-sheng ref (branch, tag or commit)
         type: string
-        default: huanmeng/sync-20261203
+        default: 25d8b33d33b6cc6dc2d2e89f2f6f9289558c9116
       core_ref:
         description: UniXNU core ref
         type: string
-        default: huanmeng/sync-20261203
+        default: 77b6ba9f91412f4956ebbbb089c567cbd88dbff8
       uefi_ref:
         description: uefi-sheng ref (commit pinned by the manifest)
         type: string
@@ -36,7 +49,7 @@ on:
       native_metal_ref:
         description: NativeMetal ref (commit pinned by the manifest; the 2077 branch no longer exists)
         type: string
-        default: 20258a05af5c5648b0feb28f51e0792678073c11
+        default: 8a563a882c5ce6e5c9dd337d7d55296d0350c248
       use_forks:
         description: Clone the fork owner instead of the UniXNU upstream org
         type: boolean
@@ -53,6 +66,34 @@ on:
         description: Extra CFLAGS appended to the XNU build (e.g. -Oz); empty keeps the pinned default
         type: string
         default: ''
+      touch_pen:
+        description: Keep touch-pen=1 (Xiaomi Focus Pen). false forces touch-pen=0 to avoid the Apple Pencil pairing modal
+        type: boolean
+        default: false
+      build_v4_boot:
+        description: Also emit a header-v4 boot image (this unit's ABL rejects header v0; empty ramdisk, no DTB)
+        type: boolean
+        default: true
+      vendor_boot:
+        description: Pack the payload into vendor_boot from a stock template (needs stock_vendor_boot present in the repo)
+        type: boolean
+        default: false
+      stock_vendor_boot:
+        description: Repo path to your own stock vendor_boot.img (only when vendor_boot=true; proprietary, keep in a private fork)
+        type: string
+        default: firmware/sheng/vendor_boot.img
+      sparse_userdata:
+        description: Split userdata-root.img into <= userdata_chunk_mib sparse segments (adds ~16 GiB of artifacts; may exceed Actions storage)
+        type: boolean
+        default: false
+      userdata_chunk_mib:
+        description: Bytes per sparse userdata segment in MiB (must stay under fastboot max-download-size, e.g. 640)
+        type: string
+        default: '640'
+      userdata_total_blocks:
+        description: Whole userdata partition size in 4096-byte blocks, used as sparse total_blks
+        type: string
+        default: '60912571'
 
 
 permissions:
@@ -502,6 +543,30 @@ jobs:
               raise SystemExit('macOS remove list not found in device/board.toml; inspect before building')
           PY
 
+      - name: Patch macOS kernel arguments (fingerprint / touch-pen)
+        env:
+          WANT_FINGERPRINT: ${{ inputs.fingerprint }}
+          WANT_TOUCH_PEN: ${{ inputs.touch_pen }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path('device/board.toml')
+          t = p.read_text()
+          want_fp = os.environ.get('WANT_FINGERPRINT', 'false') == 'true'
+          want_pen = os.environ.get('WANT_TOUCH_PEN', 'false') == 'true'
+          changed = []
+          if not want_fp and '"fingerprint=1"' in t:
+              t = t.replace('"fingerprint=1"', '"fingerprint=0"')
+              changed.append('fingerprint=1 -> 0 (kernel would hang before launch)')
+          if not want_pen and '"touch-pen=1"' in t:
+              t = t.replace('"touch-pen=1"', '"touch-pen=0"')
+              changed.append('touch-pen=1 -> 0 (Apple Pencil ghost pairing modal)')
+          p.write_text(t)
+          print('kernel args patched:', '; '.join(changed) if changed else 'nothing to change')
+          if not want_fp and '"fingerprint=1"' in t:
+              raise SystemExit('fingerprint=1 still present in board.toml kernel_args')
+          PY
       - name: Apply kernel size flags
         if: inputs.kernel_extra_cflags != ''
         run: |
@@ -571,10 +636,16 @@ jobs:
           if bytes(data[:8]) != b'ANDROID!':
               raise SystemExit('boot.img: ANDROID! magic missing')
           version = struct.unpack_from('<I', data, 40)[0]
-          before = struct.unpack_from('<I', data, 44)[0]
-          struct.pack_into('<I', data, 44, 0x220001A8)
+          if version == 0:
+              offset = 44
+          elif version == 4:
+              offset = 16
+          else:
+              raise SystemExit(f'unsupported boot header_version {version}; expected 0 or 4')
+          before = struct.unpack_from('<I', data, offset)[0]
+          struct.pack_into('<I', data, offset, 0x220001A8)
           image.write_bytes(data)
-          print(f'boot.img header_version={version} os_version {before:#010x} -> 0x220001a8')
+          print(f'boot.img header_version={version} os_version {before:#010x} -> 0x220001a8 (offset {offset})')
           print('sha256', hashlib.sha256(data).hexdigest())
           PY
           # Confirm the packaged payload keeps both menu entries.
@@ -606,6 +677,150 @@ jobs:
             shasum -a 256 artifacts/* > artifacts/SHA256SUMS
           fi
           ls -la artifacts
+
+      - name: Build header-v4 boot image
+        if: inputs.build_v4_boot
+        run: |
+          python3 - <<'PY'
+          import gzip, hashlib, struct
+          from pathlib import Path
+          target = Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos')
+          src = None
+          for name in ('boot-bigwin.img', 'boot.img'):
+              cand = target / 'boot' / name
+              if cand.is_file():
+                  src = cand
+                  break
+          if src is None:
+              for cand in sorted(Path('artifacts').glob('boot*.img')):
+                  src = cand
+                  break
+          if src is None:
+              raise SystemExit('no boot image found to convert to v4')
+          data = src.read_bytes()
+          if data[:8] != b'ANDROID!':
+              raise SystemExit(f'{src}: ANDROID! magic missing')
+          version = struct.unpack_from('<I', data, 40)[0]
+          if version == 4:
+              image = bytearray(data)
+              struct.pack_into('<I', image, 16, 0x220001A8)
+          else:
+              kernel_size = struct.unpack_from('<I', data, 8)[0]
+              page = struct.unpack_from('<I', data, 36)[0]
+              kernel = data[page:page + kernel_size]
+              raw = gzip.decompress(kernel)
+              combined = raw
+              idx = raw.find(b'_FVH')
+              if idx >= 40:
+                  fv_start = idx - 40
+                  fv_len = struct.unpack_from('<Q', raw, fv_start + 32)[0]
+                  if 0 < fv_len <= len(raw) - fv_start:
+                      combined = raw[:fv_start + fv_len]
+              kernel = gzip.compress(combined, mtime=0)
+              header = bytearray(1584)
+              header[0:8] = b'ANDROID!'
+              struct.pack_into('<4I', header, 8, len(kernel), 0, 0x220001A8, 1584)
+              struct.pack_into('<I', header, 40, 4)
+              struct.pack_into('<I', header, 1580, 0)
+              pages = (len(kernel) + 4095) // 4096
+              image = bytearray(header + b'\0' * (4096 - 1584) + kernel + b'\0' * (pages * 4096 - len(kernel)))
+          if struct.unpack_from('<I', image, 40)[0] != 4:
+              raise SystemExit('output is not header v4')
+          out = Path('artifacts') / 'boot-v4.img'
+          out.write_bytes(bytes(image))
+          print(f'{src} (v{version}) -> {out}: header_version=4 os_version=0x220001a8 {len(image)} bytes')
+          print('sha256', hashlib.sha256(image).hexdigest())
+          PY
+
+      - name: Split userdata into sparse segments
+        if: inputs.root_storage && inputs.sparse_userdata
+        env:
+          CHUNK_MIB: ${{ inputs.userdata_chunk_mib }}
+          TOTAL_BLOCKS: ${{ inputs.userdata_total_blocks }}
+        run: |
+          python3 - <<'PY'
+          import os, struct
+          from pathlib import Path
+          target = Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos')
+          img = target / 'userdata' / 'userdata-root.img'
+          if not img.is_file():
+              raise SystemExit(f'missing {img}; run with root_storage=true')
+          size = img.stat().st_size
+          block = 4096
+          chunk = int(os.environ['CHUNK_MIB']) * 1024 * 1024
+          total_blocks = int(os.environ['TOTAL_BLOCKS'])
+          if chunk % block:
+              raise SystemExit('userdata_chunk_mib must be a multiple of 4 KiB')
+          outdir = Path('artifacts/userdata-sparse')
+          outdir.mkdir(parents=True, exist_ok=True)
+          n = (size + chunk - 1) // chunk
+          off = 0
+          with img.open('rb') as fh:
+              for i in range(n):
+                  raw_len = min(chunk, size - off)
+                  raw_blocks = (raw_len + block - 1) // block
+                  pre = off // block
+                  post = total_blocks - pre - raw_blocks
+                  if post < 0:
+                      raise SystemExit(f'image larger than {total_blocks} blocks; fix userdata_total_blocks')
+                  chunks = []
+                  if pre > 0:
+                      chunks.append((0xCAC3, pre, b''))
+                  fh.seek(off)
+                  payload = fh.read(raw_len) + b'\0' * (raw_blocks * block - raw_len)
+                  chunks.append((0xCAC1, raw_blocks, payload))
+                  if post > 0:
+                      chunks.append((0xCAC3, post, b''))
+                  header = struct.pack('<IHHHHIIII', 0xED26FF3A, 1, 0, 28, 12, block,
+                                       total_blocks, len(chunks), 0)
+                  out = outdir / f'userdata-{i:02d}-of-{n:02d}.img'
+                  with out.open('wb') as o:
+                      o.write(header)
+                      for ctype, cblocks, cdata in chunks:
+                          o.write(struct.pack('<HHII', ctype, 0, cblocks, 12 + len(cdata)))
+                          if cdata:
+                              o.write(cdata)
+                  print(f'{out.name}: offset={off} raw={raw_len} pre={pre} post={post}')
+                  off += raw_len
+          print(f'{n} segments of {chunk // (1024 * 1024)} MiB (total_blks={total_blocks}) in {outdir}')
+          PY
+
+      - name: Pack payload into vendor_boot (stock template)
+        if: inputs.vendor_boot
+        env:
+          STOCK_VENDOR_BOOT: ${{ inputs.stock_vendor_boot }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          stock = Path(os.environ['STOCK_VENDOR_BOOT'])
+          if not stock.is_file():
+              raise SystemExit(f'vendor_boot=true but {stock} is missing; put your own dump there (private fork only)')
+          target = Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos')
+          payload = target / 'payload' / 'payload.img'
+          if not payload.is_file():
+              raise SystemExit(f'missing {payload}')
+          sys.path.insert(0, str(Path('UniXNU/scripts')))
+          from unixnu import ramdisk as rc, vendor_boot as vb
+          tiano = None
+          hits = list(Path('.').rglob('TianoCompress')) + list(Path('.').rglob('TianoCompress.exe'))
+          if hits:
+              parent = hits[0].parent
+              tiano = parent.parent if parent.name == 'bin' else parent
+          if tiano is None:
+              raise SystemExit('TianoCompress not found; set up edk2 BaseTools before enabling vendor_boot')
+          packed = Path('artifacts/payload-packed.bin')
+          rc.encode(payload, packed, tiano)
+          vb.build(stock, packed, Path('artifacts/vendor_boot.img'), None, True)
+          print('vendor_boot.img written (verify-against PASS)')
+          PY
+
+      - name: Regenerate checksums
+        run: |
+          cd artifacts
+          shasum -a 256 *.img *.json *.macho *.dbr 2>/dev/null | sort -k2 > SHA256SUMS || true
+          if [ -d userdata-sparse ]; then ls -la userdata-sparse > userdata-sparse/MANIFEST.txt; fi
+          cat SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
