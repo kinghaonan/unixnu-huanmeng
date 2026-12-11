@@ -682,54 +682,67 @@ jobs:
         if: inputs.build_v4_boot
         run: |
           python3 - <<'PY'
-          import gzip, hashlib, struct
+          import gzip, hashlib, struct, zlib
           from pathlib import Path
           target = Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos')
-          src = None
-          for name in ('boot-bigwin.img', 'boot.img'):
-              cand = target / 'boot' / name
-              if cand.is_file():
-                  src = cand
-                  break
-          if src is None:
-              for cand in sorted(Path('artifacts').glob('boot*.img')):
-                  src = cand
-                  break
-          if src is None:
-              raise SystemExit('no boot image found to convert to v4')
+          bootdir = target / 'boot'
+          print('boot dir:', sorted(p.name for p in bootdir.glob('*.img')) if bootdir.is_dir() else '<missing>')
+          # boot.img is the plain v0 build (gzip(BootShim+FD) + appended DTB, no payload ramdisk).
+          src = bootdir / 'boot.img'
+          if not src.is_file():
+              cands = [p for p in sorted(bootdir.glob('*.img')) if p.read_bytes()[:8] == b'ANDROID!']
+              src = cands[0] if cands else None
+          if src is None or not src.is_file():
+              raise SystemExit(f'no usable boot.img under {bootdir}')
           data = src.read_bytes()
           if data[:8] != b'ANDROID!':
               raise SystemExit(f'{src}: ANDROID! magic missing')
           version = struct.unpack_from('<I', data, 40)[0]
-          if version == 4:
-              image = bytearray(data)
-              struct.pack_into('<I', image, 16, 0x220001A8)
+          kernel_size = struct.unpack_from('<I', data, 8)[0]
+          if version >= 3:
+              header_size = struct.unpack_from('<I', data, 20)[0]
+              start = 4096 * max(1, -(-header_size // 4096))
           else:
-              kernel_size = struct.unpack_from('<I', data, 8)[0]
-              page = struct.unpack_from('<I', data, 36)[0]
-              kernel = data[page:page + kernel_size]
-              raw = gzip.decompress(kernel)
-              combined = raw
-              idx = raw.find(b'_FVH')
+              start = struct.unpack_from('<I', data, 36)[0]
+          blob = data[start:start + kernel_size]
+          print(f'{src}: v{version} size={len(data)} kernel_start={start} kernel_size={kernel_size} first16={blob[:16]!r}')
+          # Recover BootShim+FD (drop the appended device tree) whether the kernel is gzip or raw.
+          combined = None
+          gi = blob.find(b'\x1f\x8b\x08')
+          if gi != -1:
+              d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+              try:
+                  out = d.decompress(blob[gi:])
+                  if d.eof:
+                      combined = out
+                      print(f'gzip kernel at +{gi}: {len(out)} bytes decompressed, {len(d.unused_data)} trailing (DTB)')
+              except Exception as exc:
+                  print('gzip attempt failed:', exc)
+          if combined is None:
+              idx = blob.find(b'_FVH')
               if idx >= 40:
                   fv_start = idx - 40
-                  fv_len = struct.unpack_from('<Q', raw, fv_start + 32)[0]
-                  if 0 < fv_len <= len(raw) - fv_start:
-                      combined = raw[:fv_start + fv_len]
-              kernel = gzip.compress(combined, mtime=0)
-              header = bytearray(1584)
-              header[0:8] = b'ANDROID!'
-              struct.pack_into('<4I', header, 8, len(kernel), 0, 0x220001A8, 1584)
-              struct.pack_into('<I', header, 40, 4)
-              struct.pack_into('<I', header, 1580, 0)
-              pages = (len(kernel) + 4095) // 4096
-              image = bytearray(header + b'\0' * (4096 - 1584) + kernel + b'\0' * (pages * 4096 - len(kernel)))
-          if struct.unpack_from('<I', image, 40)[0] != 4:
-              raise SystemExit('output is not header v4')
+                  fv_len = struct.unpack_from('<Q', blob, fv_start + 32)[0]
+                  if 0 < fv_len <= len(blob) - fv_start:
+                      combined = blob[:fv_start + fv_len]
+                      print(f'uncompressed kernel: BootShim {fv_start} + FD {fv_len} = {len(combined)}')
+          if combined is None:
+              raise SystemExit(f'cannot locate BootShim+FD in kernel blob (first bytes {blob[:8]!r})')
+          kernel = gzip.compress(combined, mtime=0)
+          header = bytearray(1584)
+          header[0:8] = b'ANDROID!'
+          struct.pack_into('<4I', header, 8, len(kernel), 0, 0x220001A8, 1584)
+          struct.pack_into('<I', header, 40, 4)
+          struct.pack_into('<I', header, 1580, 0)
+          pages = (len(kernel) + 4095) // 4096
+          image = bytes(header + b'\0' * (4096 - 1584) + kernel + b'\0' * (pages * 4096 - len(kernel)))
+          if struct.unpack_from('<I', image, 40)[0] != 4 or struct.unpack_from('<I', image, 16)[0] != 0x220001A8:
+              raise SystemExit('output is not header v4 with os_version 0x220001a8')
+          if zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(image[4096:4096 + len(kernel)]) != combined:
+              raise SystemExit('v4 kernel round-trip failed')
           out = Path('artifacts') / 'boot-v4.img'
-          out.write_bytes(bytes(image))
-          print(f'{src} (v{version}) -> {out}: header_version=4 os_version=0x220001a8 {len(image)} bytes')
-          print('sha256', hashlib.sha256(image).hexdigest())
+          out.write_bytes(image)
+          print(f'boot-v4.img: {len(image)} bytes (kernel {len(kernel)}, BootShim+FD {len(combined)}) sha256 {hashlib.sha256(image).hexdigest()}')
           PY
 
       - name: Split userdata into sparse segments
