@@ -114,7 +114,10 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
       NATIVE_METAL_DIR: ${{ github.workspace }}/NativeMetal
-      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      # Platform seed / device identity (seeds IOPlatformUUID). Must be PLAIN hex (no 0x).
+      # Falls back to the value baked into the last working image (0xa1b2c3d4) when the
+      # secret is unset, so a missing/invalid secret no longer breaks the payload build.
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || 'a1b2c3d4' }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
     steps:
       - name: Resolve fork owner
@@ -126,6 +129,12 @@ jobs:
             echo 'owner=UniXNU' >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Validate platform seed
+        run: |
+          case "${UNIXNU_UNIQUE_CHIP_ID}" in
+            ''|*[!0-9a-fA-F]*) echo "::error::UNIXNU_UNIQUE_CHIP_ID must be plain hex (e.g. a1b2c3d4), no 0x prefix, no spaces; got a non-hex/empty value"; exit 1 ;;
+          esac
+          echo "platform seed OK (${#UNIXNU_UNIQUE_CHIP_ID} hex digits)"
 
       - name: Check out workspace manifest
         uses: actions/checkout@v4
