@@ -11,7 +11,9 @@ name: sheng macOS image build
 #   NativeMetal    8a563a882c5ce6e5c9dd337d7d55296d0350c248
 #
 # Extra steps vs. the original workflow (from the sheng bring-up notes):
-#   - patch macOS kernel_args fingerprint=1->0 and touch-pen=1->0 (pre-launch hang / Pencil modal)
+#   - patch macOS kernel_args fingerprint=1->0; keep touch-pen=1 unless touch_pen=false (Focus Pen)
+#   - do NOT cache runtime/data.dbr, so the Data seed (and the admin password from
+#     UNIXNU_LAB_PASSWORD) is regenerated on every build instead of reusing a stale seed
 #   - emit a header-v4 boot image (this unit's ABL rejects header v0); os_version=0x220001a8
 #   - optional: pack the payload into vendor_boot from your own stock template (vendor_boot=true)
 #   - optional: split userdata-root.img into <=640 MiB sparse segments for 32-bit fastboot (sparse_userdata=true)
@@ -67,9 +69,9 @@ on:
         type: string
         default: ''
       touch_pen:
-        description: Keep touch-pen=1 (Xiaomi Focus Pen). false forces touch-pen=0 to avoid the Apple Pencil pairing modal
+        description: Keep touch-pen=1 (Xiaomi Focus Pen). Default true; set false to force touch-pen=0 (avoids the Apple Pencil pairing modal, but disables the Focus Pen)
         type: boolean
-        default: false
+        default: true
       build_v4_boot:
         description: Also emit a header-v4 boot image (this unit's ABL rejects header v0; empty ramdisk, no DTB)
         type: boolean
@@ -262,7 +264,6 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-tu-macos27
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-host
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/*.cross
-            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
@@ -856,7 +857,6 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-tu-macos27
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-host
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/*.cross
-            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
