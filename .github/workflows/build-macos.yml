@@ -703,6 +703,20 @@ jobs:
           print('job files:', sorted(str(p.relative_to(jobs)) for p in jobs.rglob('*') if p.is_file()))
           PY
 
+      # QcomIris pulls four pinned Linux source files from git.kernel.org.  Fetch them with retries
+      # before unixnu build; the build's own fetch-sources.py then finds the pinned digests and skips
+      # the network path (which can flake on the GitHub runner).
+      - name: Fetch QcomIris Linux sources
+        run: |
+          for attempt in 1 2 3; do
+            if python3 device/drivers/QcomIris/tools/fetch-sources.py; then
+              exit 0
+            fi
+            echo "QcomIris source fetch failed (attempt $attempt); retrying..."
+            sleep 10
+          done
+          exit 1
+
       - name: Build image set and firmware
         id: build-images
         working-directory: device
