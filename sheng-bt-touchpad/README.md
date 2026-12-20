@@ -21,13 +21,16 @@ This bundle adds:
   - a writable `kern.unixnu_bt_touch` sysctl (root-only) that accepts one
     `MTCompactV7` frame and injects it into the virtual trackpad.
 - **Prelink patch** (`prelink-eh-frame.patch`, applies to
-  `UniXNU/kits/XnuPrelink/fileset_layout.py`): makes the prelink layout ignore
-  the native `__TEXT,__eh_frame` tail (0x6b0 = 1,712 bytes) when sizing the
-  `__TEXT` segment.  With the `-Oz` build the native `__TEXT` is 0x1db4d8 against
-  the 0x1db000 whole-page window; ignoring `__eh_frame` yields 0x1dae28, leaving
-  472 bytes of slack.  (llvm-objcopy cannot load the kernel's
-  `LC_SEGMENT_SPLIT_INFO` load command, and segedit can only extract/replace
-  sections, not remove them; the layout patch is the working approach.)
+  `UniXNU/kits/XnuPrelink/fileset_layout.py` and `fileset_segmented.py`): makes
+  the prelink layout ignore the native `__TEXT,__eh_frame` tail (0x6b0 = 1,712
+  bytes) when sizing the `__TEXT` segment, and clamps the final `__eh_frame`
+  section size to the mapped segment end so Mach-O readers such as `llvm-nm`
+  do not see a section extending past `__TEXT`.  With the `-Oz` build the native
+  `__TEXT` is 0x1db4d8 against the 0x1db000 whole-page window; ignoring
+  `__eh_frame` yields 0x1dae28, leaving 472 bytes of slack.  (llvm-objcopy cannot
+  load the kernel's `LC_SEGMENT_SPLIT_INFO` load command, and segedit can only
+  extract/replace sections, not remove them; the layout patch is the working
+  approach.)
 - **User-space reader** (`sheng-bt-trackpad.c` + `bt_touchpad.c`): matches the
   Bluetooth HID device by VID `0x3151` / PID `0x1020` with `IOHIDManager` (the
   device's primary usage is keyboard `1/6`), listens for report ID 6, translates
@@ -131,9 +134,10 @@ and coordinate clamping under ASan/UBSan.
   `-fno-asynchronous-unwind-tables`.  `prelink-eh-frame.patch` makes the layout
   ignore that section when sizing `__TEXT`, so the prelink maps the 0x1db000 whole
   pages and truncates the tail; the used size is 0x1dae28, leaving 472 bytes of
-  slack.  The `__eh_frame` load command remains in the native header, but the kernel
-  does not reference it at runtime; panic backtrace quality may be reduced.  The
-  translator stays in the user-space reader.
+  slack.  The final header clamps the `__eh_frame` section size to the mapped end
+  (otherwise `llvm-nm` aborts on the section extending past `__TEXT`).  The section
+  content is partial, but the kernel does not reference it at runtime; panic
+  backtrace quality may be reduced.  The translator stays in the user-space reader.
 - The kernel patch was written against the author's pinned `UniXNU-sheng` commit.
   If the workflow's `device_ref` moves, regenerate the patch from the current
   `KeyboardCover.cpp`/`KeyboardProbe.cpp`/`BootDiagExport.c`/`LegacyDisplayProbe.cpp`.

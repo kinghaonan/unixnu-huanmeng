@@ -10,3 +10,22 @@
          return max(ends) if ends else segment['size']
  
      def room(self, root_name, address):
+--- fileset_segmented.py
++++ fileset_segmented.py
+@@ -243,7 +243,15 @@
+                 for index in range(count):
+                     section_index += 1
+                     s = 72 + index*80
+-                    struct.pack_into('<Q', blob, s+32, self.layout.section_address(section_index, 0, True))
++                    address = self.layout.section_address(section_index, 0, True)
++                    struct.pack_into('<Q', blob, s+32, address)
++                    if name == '__TEXT' and blob[s:s+16].rstrip(b'\0') == b'__eh_frame':
++                        # The layout maps __TEXT only up to the whole-page prelink window.  The
++                        # unreferenced __eh_frame tail is deliberately not mapped; clamp its section
++                        # size so Mach-O readers such as llvm-nm do not see it extend past __TEXT.
++                        size, = struct.unpack_from('<Q', blob, s+40)
++                        mapped_end = self.layout.placements['__TEXT'] + self.layout.span('__TEXT')
++                        struct.pack_into('<Q', blob, s+40, max(0, min(size, mapped_end - address)))
+                     for field in (48, 56):
+                         value, = struct.unpack_from('<I', blob, s+field)
+                         if value:
