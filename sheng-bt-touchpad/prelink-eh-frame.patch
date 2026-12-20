@@ -1,0 +1,20 @@
+--- scripts/build-xnu-4k-baseline.sh
++++ scripts/build-xnu-4k-baseline.sh
+@@ -860,3 +860,17 @@
+   python3 scripts/seal-source-crypto-kernel.py \
+     build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped
+ fi
++
++# The touchpad patch makes the native __TEXT slightly larger; the 0x1db000-byte
++# whole-page prelink window cannot take __eh_frame (0x6b0).  Strip the unwinding
++# section from the linked kernel before XnuPrelink reads it.
++if [ -f build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf ]; then
++  LLVM_OBJCOPY=$(command -v llvm-objcopy || true)
++  if [ -z "$LLVM_OBJCOPY" ] && command -v brew >/dev/null 2>&1; then
++    LLVM_OBJCOPY="$(brew --prefix llvm)/bin/llvm-objcopy"
++  fi
++  if [ -n "$LLVM_OBJCOPY" ] && [ -x "$LLVM_OBJCOPY" ]; then
++    "$LLVM_OBJCOPY" --remove-section=__TEXT,__eh_frame \
++      build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
++  fi
++fi

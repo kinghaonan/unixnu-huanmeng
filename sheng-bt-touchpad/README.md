@@ -20,6 +20,12 @@ This bundle adds:
     its class-name/constant data in the prelink text;
   - a writable `kern.unixnu_bt_touch` sysctl (root-only) that accepts one
     `MTCompactV7` frame and injects it into the virtual trackpad.
+- **Prelink patch** (`prelink-eh-frame.patch`, applies to
+  `UniXNU/scripts/build-xnu-4k-baseline.sh`): strips the native kernel's
+  `__TEXT,__eh_frame` (0x6b0 = 1,712 bytes) after the link and before XnuPrelink.
+  With the `-Oz` build the native `__TEXT` is 0x1db4d8 against the 0x1db000
+  whole-page window; removing `__eh_frame` yields 0x1dae28, leaving 472 bytes of
+  slack.
 - **User-space reader** (`sheng-bt-trackpad.c` + `bt_touchpad.c`): matches the
   Bluetooth HID device by VID `0x3151` / PID `0x1020` with `IOHIDManager` (the
   device's primary usage is keyboard `1/6`), listens for report ID 6, translates
@@ -48,12 +54,13 @@ Put both directories at the root of the workspace repository
   `native_metal_ref = 075856095fb2deae8e5b3e92da80a7fcae8124ed` (the workflow
   defaults) — the patches are generated for these pins;
 - `kernel_extra_cflags = -Oz` (the workflow default) — the pinned kernel size
-  build; together with the class reuse and shorter probe logs it keeps the native
-  `__TEXT` inside the Apple kernelcache prelink window.
+  build; together with the class reuse, shorter probe logs and the prelink
+  `__eh_frame` strip it keeps the native `__TEXT` inside the Apple kernelcache
+  prelink window.
 
-The workflow applies `sheng-bt-touchpad/device.patch` to the `device` checkout before
-building and compiles/signs `sheng-bt-trackpad` (with `bt_touchpad.c`) on the macOS
-runner.
+The workflow applies `sheng-bt-touchpad/device.patch` to the `device` checkout and
+`sheng-bt-touchpad/prelink-eh-frame.patch` to the `UniXNU` checkout before building,
+then compiles/signs `sheng-bt-trackpad` (with `bt_touchpad.c`) on the macOS runner.
 
 ## Verification on the tablet
 
@@ -115,11 +122,12 @@ and coordinate clamping under ASan/UBSan.
   The overflow is in native `__TEXT` (constants/strings), not in the 17-byte report
   translator: moving the translator to user space left the `__TEXT` size unchanged.
   After reusing `ShengTrackpadCover` and shortening the probe logs it was still
-  0x710 bytes / 1,808 bytes over (`No room for 0x1dbe60 bytes ...`).  The 1,712-byte
-  `__eh_frame` in `__TEXT` was not removed by `-fno-asynchronous-unwind-tables`
-  (it comes from objects/assembly not controlled by that flag), so the workflow now
-  uses the pinned size build `kernel_extra_cflags=-Oz`.  The translator stays in the
-  user-space reader.
+  0x710 bytes / 1,808 bytes over (`No room for 0x1dbe60 bytes ...`).  The `-Oz` size
+  build reduces it to 0x1db4d8 against the 0x1db000 whole-page window (0x4d8 / 1,240
+  over).  The 1,712-byte `__eh_frame` in `__TEXT` was not removed by
+  `-fno-asynchronous-unwind-tables`; `prelink-eh-frame.patch` strips it from the
+  linked native kernel before XnuPrelink, yielding 0x1dae28 and 472 bytes of slack.
+  The translator stays in the user-space reader.
 - The kernel patch was written against the author's pinned `UniXNU-sheng` commit.
   If the workflow's `device_ref` moves, regenerate the patch from the current
   `KeyboardCover.cpp`/`KeyboardProbe.cpp`/`BootDiagExport.c`/`LegacyDisplayProbe.cpp`.
