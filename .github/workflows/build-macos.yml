@@ -93,9 +93,9 @@ on:
         type: boolean
         default: false
       kernel_extra_cflags:
-        description: Extra CFLAGS appended to the XNU build (default removes __eh_frame to fit the prelink window; set -Oz for more code shrinkage)
+        description: Extra CFLAGS appended to the XNU build (default -Oz is the pinned size build; empty keeps the XNU default)
         type: string
-        default: '-fno-asynchronous-unwind-tables'
+        default: '-Oz'
       build_v4_boot:
         description: Also emit a header-v4 boot image (this unit's ABL rejects header v0; empty ramdisk, no DTB)
         type: boolean

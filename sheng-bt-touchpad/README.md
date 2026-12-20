@@ -17,7 +17,7 @@ This bundle adds:
   - a virtual Apple FIFO trackpad built from the existing `ShengTrackpadCover`
     class with a `btSurface` flag (so feature report `0xD9` is `12800 x 6300`),
     created at boot on `IOHIDResource`; reuse avoids a second class/metaclass and
-    its `__eh_frame` entry in the prelink text;
+    its class-name/constant data in the prelink text;
   - a writable `kern.unixnu_bt_touch` sysctl (root-only) that accepts one
     `MTCompactV7` frame and injects it into the virtual trackpad.
 - **User-space reader** (`sheng-bt-trackpad.c` + `bt_touchpad.c`): matches the
@@ -47,9 +47,9 @@ Put both directories at the root of the workspace repository
   `core_ref = 716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa` and
   `native_metal_ref = 075856095fb2deae8e5b3e92da80a7fcae8124ed` (the workflow
   defaults) — the patches are generated for these pins;
-- `kernel_extra_cflags = -fno-asynchronous-unwind-tables` (the workflow default)
-  — drops the 1,712-byte `__eh_frame` from the kernel's `__TEXT` segment so the
-  native kernel fits the Apple kernelcache prelink window.
+- `kernel_extra_cflags = -Oz` (the workflow default) — the pinned kernel size
+  build; together with the class reuse and shorter probe logs it keeps the native
+  `__TEXT` inside the Apple kernelcache prelink window.
 
 The workflow applies `sheng-bt-touchpad/device.patch` to the `device` checkout before
 building and compiles/signs `sheng-bt-trackpad` (with `bt_touchpad.c`) on the macOS
@@ -112,13 +112,14 @@ and coordinate clamping under ASan/UBSan.
   The logical-to-MT mapping is in `bt_touchpad.c`.
 - The first kernel build overflowed the Apple kernelcache `__PRELINK_TEXT` window
   by 0x7b8 bytes / 1,976 bytes (`No room for 0x1dbf08 bytes ... largest free run is 0x1db750`).
-  The overflow was in native `__TEXT` (constants/strings plus the 1,712-byte
-  `__eh_frame`), not in the 17-byte report translator: moving the translator to
-  user space left the `__TEXT` size unchanged.  The kernel patch now reuses
-  `ShengTrackpadCover` instead of adding a second class, the probe logs are
-  shortened, and the workflow defaults `kernel_extra_cflags` to
-  `-fno-asynchronous-unwind-tables` to drop `__eh_frame`.  The translator stays in
-  the user-space reader.
+  The overflow is in native `__TEXT` (constants/strings), not in the 17-byte report
+  translator: moving the translator to user space left the `__TEXT` size unchanged.
+  After reusing `ShengTrackpadCover` and shortening the probe logs it was still
+  0x710 bytes / 1,808 bytes over (`No room for 0x1dbe60 bytes ...`).  The 1,712-byte
+  `__eh_frame` in `__TEXT` was not removed by `-fno-asynchronous-unwind-tables`
+  (it comes from objects/assembly not controlled by that flag), so the workflow now
+  uses the pinned size build `kernel_extra_cflags=-Oz`.  The translator stays in the
+  user-space reader.
 - The kernel patch was written against the author's pinned `UniXNU-sheng` commit.
   If the workflow's `device_ref` moves, regenerate the patch from the current
   `KeyboardCover.cpp`/`KeyboardProbe.cpp`/`BootDiagExport.c`/`LegacyDisplayProbe.cpp`.

@@ -37,7 +37,7 @@ index 5e52736..0854d1c 100644
  static const char d_diag_req[] BDE_DC = "Request one enabled diagnostic export";
  static const char d_diag_st[] BDE_DC = "Diagnostic export state";
 diff --git a/package/KeyboardCover.cpp b/package/KeyboardCover.cpp
-index 4d3d73b..a942894 100644
+index 4d3d73b..de7df74 100644
 --- a/package/KeyboardCover.cpp
 +++ b/package/KeyboardCover.cpp
 @@ -121,6 +121,17 @@ const uint8_t kFeatureD9[] COVER_CONST = {
@@ -90,7 +90,7 @@ index 4d3d73b..a942894 100644
 +
 +// The Bluetooth touchpad uses the same FIFO multitouch device as the keyboard cover, with its
 +// own D9 surface (12.80 cm x 6.30 cm).  Reusing ShengTrackpadCover avoids a second class,
-+// metaclass and __eh_frame entry in the kernel's prelink text.
++// metaclass and constant data in the kernel's prelink text.
 +extern "C" IOService *sheng_bt_trackpad_allocate(void) {
 +    ShengTrackpadCover *trackpad = new ShengTrackpadCover;
 +    if (trackpad) trackpad->setBtSurface(true);
