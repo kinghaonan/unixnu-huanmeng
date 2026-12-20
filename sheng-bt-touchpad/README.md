@@ -111,7 +111,7 @@ and coordinate clamping under ASan/UBSan.
   (`0x11`, exponent `-2`): logical X 0..1414 = 12.80 cm, Y 0..700 = 6.30 cm.
   The logical-to-MT mapping is in `bt_touchpad.c`.
 - The first kernel build overflowed the Apple kernelcache `__PRELINK_TEXT` window
-  by 0x3b8 bytes (`No room for 0x1dbf08 bytes ... largest free run is 0x1db750`).
+  by 0x7b8 bytes / 1,976 bytes (`No room for 0x1dbf08 bytes ... largest free run is 0x1db750`).
   The overflow was in native `__TEXT` (constants/strings plus the 1,712-byte
   `__eh_frame`), not in the 17-byte report translator: moving the translator to
   user space left the `__TEXT` size unchanged.  The kernel patch now reuses
