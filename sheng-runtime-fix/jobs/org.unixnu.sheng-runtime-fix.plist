@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.unixnu.sheng-runtime-fix</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/private/var/ngpu/bin/sheng-runtime-fix</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>UserName</key>
+	<string>root</string>
+	<key>StandardOutPath</key>
+	<string>/var/log/sheng-runtime-fix.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/sheng-runtime-fix.log</string>
+</dict>
+</plist>

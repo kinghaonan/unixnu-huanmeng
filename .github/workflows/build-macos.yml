@@ -1,25 +1,37 @@
 name: sheng macOS image build
 
 # Builds the macOS 27.3 flashable image set for Xiaomi Pad 6S Pro (sheng, SM8550, 12 GiB)
-# from the pinned workspace described by manifest/repos-sync.json.
+# from the workspace pinned by manifest/repos-sync.json (synced 2026-12-19, milestone cd88dp6-16k).
 #
-# Pins below match manifest/repos-sync.json (synced 2026-12-10, sync_branch huanmeng/main;
-# latest milestone cd88bt-hazardsp-uche-on 19.06 Avg FPS / cd88bu-emptyelide-fastsub-on host-verified):
-#   UniXNU         77b6ba9f91412f4956ebbbb089c567cbd88dbff8
-#   UniXNU-sheng   25d8b33d33b6cc6dc2d2e89f2f6f9289558c9116
-#   uefi-sheng     1f116c586fddd35162da7ecb3cf391cdc64bc436
-#   NativeMetal    8a563a882c5ce6e5c9dd337d7d55296d0350c248
+# Pins below match manifest/repos-sync.json (sync_branch huanmeng/main):
+#   UniXNU         716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa
+#   UniXNU-sheng   367aba21016358c0ad2ce2d08fef32a514ab0136
+#   uefi-sheng     ec496e3ff2d4edf7df3fb06800397f44d776820c
+#   NativeMetal    075856095fb2880f5f7a15f63b8c7bb24bc0a0a6 (see manifest/repos-sync.json)
 #
-# Extra steps vs. the original workflow (from the sheng bring-up notes):
-#   - patch macOS kernel_args fingerprint=1->0; keep touch-pen=1 unless touch_pen=false (Focus Pen)
-#   - do NOT cache runtime/data.dbr, so the Data seed (and the admin password from
-#     UNIXNU_LAB_PASSWORD) is regenerated on every build instead of reusing a stale seed
-#   - emit a header-v4 boot image (this unit's ABL rejects header v0); os_version=0x220001a8
-#   - optional: pack the payload into vendor_boot from your own stock template (vendor_boot=true)
-#   - optional: split userdata-root.img into <=640 MiB sparse segments for 32-bit fastboot (sparse_userdata=true)
+# What is in this image (hardware-verified in the cd88dp6-16k baseline):
+#   - Xiaomi Focus Pen / Smart Pen Gen 2 (touch-pen=1, BLE pressure) - default ON
+#   - Built-in keyboard-cover trackpad (MTCompactV7 native Apple multitouch, PR UniXNU-sheng#179)
+#   - Bluetooth (QcaBluetooth/WCN7850): standard Apple stack, HID keyboards/mice work; the third-party
+#     Bluetooth keyboard/touchpad (VID 3151/PID 1020) gets a virtual Apple FIFO trackpad from a kernel
+#     patch plus a user-space report-6 reader staged in the runtime job
+#   - /Library/Apple materialisation in the kernel (CLT installs, Apple-signed package installs)
+#   - smart_chg battery bypass: 80% hold when hot or above 60%, no hold under 50%
+#   - 16 KiB CPU / 4 KiB GPU hybrid page tables, USB-C DP Alt-Mode, NativeMetal A740
 #
-# Why macOS: the XNU kernel stubs are compiled against the iPhoneOS SDK shipped with
-# Xcode, and scripts/import-sheng-uefi.py needs the macOS build of UEFIExtract.
+# Differences vs. the older workflow written for the 2026-12-10 pin (77b6ba9 / 25d8b33 / 1f116c5):
+#   - pins move to the 2026-12-19 manifest (16K pages, DP, MTCompactV7 trackpad, CLT/gestures fix)
+#   - the Data seed is NOT cached (a fresh random seed never matches the existing userdata:
+#     black screen with only a pointer); touch-pen=1 is the pinned default, reflashing only
+#     vendor_boot_b keeps the same seed
+#   - boot image: the v4/GKI header is what this unit's ABL runs; the CI job also emits the
+#     vendor_boot that carries the compressed payload
+#   - optional runtime job (sheng-runtime-fix): Dock heal, charging guard, opt-in GUI auth and
+#     pen-modal control, plus the sheng-bt-trackpad reader, staged into the payload addon by a small
+#     patch to scripts/build-boot-runtime.py
+#
+# Why macOS: the XNU kernel stubs are compiled against the iPhoneOS SDK shipped with Xcode, and
+# scripts/import-sheng-uefi.py needs the macOS build of UEFIExtract.
 
 on:
   workflow_dispatch:
@@ -39,19 +51,19 @@ on:
       device_ref:
         description: UniXNU-sheng ref (branch, tag or commit)
         type: string
-        default: 25d8b33d33b6cc6dc2d2e89f2f6f9289558c9116
+        default: 367aba21016358c0ad2ce2d08fef32a514ab0136
       core_ref:
         description: UniXNU core ref
         type: string
-        default: 77b6ba9f91412f4956ebbbb089c567cbd88dbff8
+        default: 716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa
       uefi_ref:
         description: uefi-sheng ref (commit pinned by the manifest)
         type: string
-        default: 1f116c586fddd35162da7ecb3cf391cdc64bc436
+        default: ec496e3ff2d4edf7df3fb06800397f44d776820c
       native_metal_ref:
-        description: NativeMetal ref (commit pinned by the manifest; the 2077 branch no longer exists)
+        description: NativeMetal ref (commit pinned by the manifest)
         type: string
-        default: 8a563a882c5ce6e5c9dd337d7d55296d0350c248
+        default: 075856095fb2880f5f7a15f63b8c7bb24bc0a0a6
       use_forks:
         description: Clone the fork owner instead of the UniXNU upstream org
         type: boolean
@@ -64,28 +76,40 @@ on:
         description: Include the Xiaomi fingerprint runtime (needs the stock fpcsheng.mbn/keymint.mbn in <repo>/firmware/qcom/sm8550/sheng)
         type: boolean
         default: false
+      touch_pen:
+        description: Keep touch-pen=1 (Xiaomi Focus Pen). Default true; set false to force touch-pen=0
+        type: boolean
+        default: true
+      runtime_fixes:
+        description: Bake the sheng-runtime-fix and Bluetooth touchpad reader LaunchDaemons into the payload (needs sheng-runtime-fix/ and sheng-bt-touchpad/ in this repo)
+        type: boolean
+        default: true
+      gui_auth:
+        description: Have the runtime job delegate the GUI password prompts to the admin group (reversible in Terminal with sheng-runtime-fix --restore)
+        type: boolean
+        default: false
+      pen_modal:
+        description: Suppress the "connect a trackpad or stylus" suggestion that touch-pen=1 can raise (reversible with sheng-runtime-fix --pen-modal)
+        type: boolean
+        default: false
       kernel_extra_cflags:
         description: Extra CFLAGS appended to the XNU build (e.g. -Oz); empty keeps the pinned default
         type: string
         default: ''
-      touch_pen:
-        description: Keep touch-pen=1 (Xiaomi Focus Pen). Default true; set false to force touch-pen=0 (avoids the Apple Pencil pairing modal, but disables the Focus Pen)
-        type: boolean
-        default: true
       build_v4_boot:
         description: Also emit a header-v4 boot image (this unit's ABL rejects header v0; empty ramdisk, no DTB)
         type: boolean
         default: true
       vendor_boot:
-        description: Pack the payload into vendor_boot from a stock template (needs stock_vendor_boot present in the repo)
+        description: Pack the payload into vendor_boot from a stock template (needs stock_vendor_boot present)
         type: boolean
-        default: false
+        default: true
       stock_vendor_boot:
         description: Repo path to your own stock vendor_boot.img (only when vendor_boot=true; proprietary, keep in a private fork)
         type: string
         default: firmware/sheng/vendor_boot.img
       sparse_userdata:
-        description: Split userdata-root.img into <= userdata_chunk_mib sparse segments (adds ~16 GiB of artifacts; may exceed Actions storage)
+        description: Split userdata-root.img into <= userdata_chunk_mib sparse segments
         type: boolean
         default: false
       userdata_chunk_mib:
@@ -115,8 +139,6 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       NATIVE_METAL_DIR: ${{ github.workspace }}/NativeMetal
       # Platform seed / device identity (seeds IOPlatformUUID). Must be PLAIN hex (no 0x).
-      # Falls back to the value baked into the last working image (0xa1b2c3d4) when the
-      # secret is unset, so a missing/invalid secret no longer breaks the payload build.
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || 'a1b2c3d4' }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
     steps:
@@ -250,9 +272,17 @@ jobs:
 
       - name: Report pinned revisions
         run: |
-          for repo in device UniXNU uefi-sheng; do
+          for repo in device UniXNU uefi-sheng NativeMetal; do
             printf '%-12s %s %s\n' "$repo" "$(git -C "$repo" rev-parse --short HEAD)" "$(git -C "$repo" symbolic-ref --short -q HEAD || echo detached)"
           done
+
+      # The kernel side of the Bluetooth touchpad: a virtual Apple FIFO trackpad (D9 12800x6300) and a
+      # writable kern.unixnu_bt_touch sysctl.  The user-space reader feeds it below.
+      - name: Apply Bluetooth touchpad kernel patch
+        run: |
+          patch=$(pwd)/workspace/sheng-bt-touchpad/device.patch
+          git -C device apply --check "$patch"
+          git -C device apply "$patch"
 
       - uses: actions/setup-python@v5
         with:
@@ -262,8 +292,8 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-macos27-build-v1-${{ runner.os }}-
+          key: sheng-macos27-build-v2-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-build-v2-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/gpu-reference
@@ -468,10 +498,33 @@ jobs:
       # The pinned NativeMetal sources use Metal types that newer SDKs declare
       # (e.g. MTLForwardProgressUsage). Patch them out only when the runner's SDK lacks
       # the symbol, keeping the method names and integer ABI intact.
-      # The fingerprint runtime needs the stock signed fpcsheng.mbn and keymint.mbn, which are
-      # proprietary and never committed upstream. Either drop them into
-      # firmware/qcom/sm8550/sheng of this repository and run with fingerprint=true, or let the
-      # build go out without the fingerprint app.
+      - name: Apply Metal SDK compatibility shim
+        run: |
+          sdk=$(xcrun --sdk macosx --show-sdk-path)
+          headers="$sdk/System/Library/Frameworks/Metal.framework/Headers"
+          if grep -rqs 'MTLForwardProgressUsage' "$headers"; then
+            echo "SDK $sdk already declares MTLForwardProgressUsage; no shim needed"
+            exit 0
+          fi
+          echo "SDK $sdk lacks MTLForwardProgressUsage; patching NativeMetal sources"
+          python3 - <<'PY'
+          import pathlib
+          root = pathlib.Path('NativeMetal')
+          token = 'MTLForwardProgressUsage'
+          touched = 0
+          for path in root.rglob('*'):
+              if path.suffix not in ('.m', '.mm', '.h', '.hpp') or not path.is_file():
+                  continue
+              text = original = path.read_text(errors='surrogateescape')
+              if token in text:
+                  path.write_text(text.replace(token, 'NSUInteger'), errors='surrogateescape')
+                  print('patched', path, text.count(token), 'occurrence(s)')
+                  touched += 1
+          if not touched:
+              raise SystemExit(f'no {token} occurrence found; investigate instead of guessing')
+          print(touched, 'file(s) patched')
+          PY
+
       - name: Prepare fingerprint inputs
         env:
           WANT_FINGERPRINT: ${{ inputs.fingerprint }}
@@ -505,33 +558,6 @@ jobs:
               print('fingerprint runtime disabled for this build')
           PY
           fi
-
-      - name: Apply Metal SDK compatibility shim
-        run: |
-          sdk=$(xcrun --sdk macosx --show-sdk-path)
-          headers="$sdk/System/Library/Frameworks/Metal.framework/Headers"
-          if grep -rqs 'MTLForwardProgressUsage' "$headers"; then
-            echo "SDK $sdk already declares MTLForwardProgressUsage; no shim needed"
-            exit 0
-          fi
-          echo "SDK $sdk lacks MTLForwardProgressUsage; patching NativeMetal sources"
-          python3 - <<'PY'
-          import pathlib
-          root = pathlib.Path('NativeMetal')
-          token = 'MTLForwardProgressUsage'
-          touched = 0
-          for path in root.rglob('*'):
-              if path.suffix not in ('.m', '.mm', '.h', '.hpp') or not path.is_file():
-                  continue
-              text = original = path.read_text(errors='surrogateescape')
-              if token in text:
-                  path.write_text(text.replace(token, 'NSUInteger'), errors='surrogateescape')
-                  print('patched', path, text.count(token), 'occurrence(s)')
-                  touched += 1
-          if not touched:
-              raise SystemExit(f'no {token} occurrence found; investigate instead of guessing')
-          print(touched, 'file(s) patched')
-          PY
 
       # The device board.toml removes the macOS install entry ("12 GiB unit (local): payload.install is
       # removed (no Data initialization entry in test payloads)"). A fresh userdata has a blank Data
@@ -574,8 +600,10 @@ jobs:
               changed.append('touch-pen=1 -> 0 (Apple Pencil ghost pairing modal)')
           p.write_text(t)
           print('kernel args patched:', '; '.join(changed) if changed else 'nothing to change')
-          if not want_fp and '"fingerprint=1"' in t:
-              raise SystemExit('fingerprint=1 still present in board.toml kernel_args')
+          if not want_pen and '"touch-pen=1"' in t:
+              raise SystemExit('touch-pen=1 still present in board.toml kernel_args')
+          if want_pen:
+              print('touch-pen=1 kept (Xiaomi Focus Pen / Smart Pen Gen 2 BLE pressure)')
           PY
       - name: Apply kernel size flags
         if: inputs.kernel_extra_cflags != ''
@@ -583,6 +611,91 @@ jobs:
           warn="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding"
           echo "XNU_EXTRA_CFLAGS=${{ inputs.kernel_extra_cflags }} $warn" >> "$GITHUB_ENV"
           echo "XNU_EXTRA_CFLAGS=${{ inputs.kernel_extra_cflags }} (plus pinned warning suppressions)"
+
+      - name: Build Bluetooth touchpad reader
+        if: inputs.runtime_fixes
+        run: |
+          sdk=$(xcrun --sdk macosx --show-sdk-path)
+          xcrun --sdk macosx clang -target arm64e-apple-macos27.0 -isysroot "$sdk" \
+            -O2 -Wall -Wextra -Werror -fstack-protector-strong \
+            -Wl,-fatal_warnings -Wl,-no_inits \
+            -framework IOKit -framework CoreFoundation \
+            workspace/sheng-bt-touchpad/sheng-bt-trackpad.c \
+            -o workspace/sheng-bt-touchpad/sheng-bt-trackpad
+          codesign --force --sign - --pagesize 16384 \
+            --identifier org.unixnu.sheng-bt-trackpad \
+            --entitlements workspace/sheng-bt-touchpad/sheng-bt-trackpad.entitlements \
+            workspace/sheng-bt-touchpad/sheng-bt-trackpad
+          codesign --verify --strict workspace/sheng-bt-touchpad/sheng-bt-trackpad
+
+      # Bake the sheng-runtime-fix job into the payload: patch build-boot-runtime.py to stage a
+      # board-supplied job directory, add runtime_jobs/runtime_job_dir to the macOS runtime table,
+      # and lay the job out as device/sheng-runtime-fix-jobs (bin/ + Library/LaunchDaemons/ + state/).
+      - name: Apply runtime fixes
+        if: inputs.runtime_fixes
+        env:
+          RUN_GUI_AUTH: ${{ inputs.gui_auth }}
+          RUN_PEN_MODAL: ${{ inputs.pen_modal }}
+        run: |
+          python3 - <<'PY'
+          import os, shutil, tomllib
+          from pathlib import Path
+          fix = Path('workspace/sheng-runtime-fix')
+          if not (fix / 'jobs/org.unixnu.sheng-runtime-fix.plist').is_file():
+              raise SystemExit('workspace/sheng-runtime-fix is missing; push it before building with runtime_fixes=true')
+          # 1. Patch the runtime builder so it stages a job directory named in board.toml.
+          runtime = Path('UniXNU/scripts/build-boot-runtime.py')
+          runtime_patch = (fix / 'patches/runtime-jobs.patch').resolve()
+          text = runtime.read_text()
+          if 'build_runtime_job_runtime' not in text:
+              if os.system(f'git -C UniXNU apply -p0 --check {runtime_patch}') != 0:
+                  raise SystemExit('runtime-jobs.patch does not apply to this UniXNU ref; update the patch')
+              os.system(f'git -C UniXNU apply -p0 {runtime_patch}')
+              text = runtime.read_text()
+          if 'build_runtime_job_runtime' not in text:
+              raise SystemExit('runtime-jobs.patch did not take')
+          # 2. Lay the job out as bin/, Library/LaunchDaemons/, state/ and point board.toml at it.
+          jobs = Path('device/sheng-runtime-fix-jobs')
+          if jobs.exists():
+              shutil.rmtree(jobs)
+          (jobs / 'bin').mkdir(parents=True)
+          (jobs / 'Library/LaunchDaemons').mkdir(parents=True)
+          (jobs / 'state').mkdir()
+          shutil.copy2(fix / 'state/sheng-runtime-fix.sh', jobs / 'bin/sheng-runtime-fix.sh')
+          os.chmod(jobs / 'bin/sheng-runtime-fix.sh', 0o755)
+          shutil.copy2(fix / 'jobs/org.unixnu.sheng-runtime-fix.plist',
+                       jobs / 'Library/LaunchDaemons/org.unixnu.sheng-runtime-fix.plist')
+          reader = Path('workspace/sheng-bt-touchpad')
+          if not (reader / 'sheng-bt-trackpad').is_file():
+              raise SystemExit('workspace/sheng-bt-touchpad/sheng-bt-trackpad is missing; push the bundle or set runtime_fixes=false')
+          shutil.copy2(reader / 'sheng-bt-trackpad', jobs / 'bin/sheng-bt-trackpad')
+          os.chmod(jobs / 'bin/sheng-bt-trackpad', 0o755)
+          shutil.copy2(reader / 'org.unixnu.sheng-bt-trackpad.plist',
+                       jobs / 'Library/LaunchDaemons/org.unixnu.sheng-bt-trackpad.plist')
+          if os.environ.get('RUN_GUI_AUTH') == 'true':
+              (jobs / 'state/gui-auth.enabled').write_text('')
+          if os.environ.get('RUN_PEN_MODAL') == 'true':
+              (jobs / 'state/pen-modal.disabled').write_text('')
+          board = Path('device/board.toml')
+          t = board.read_text()
+          anchor = '["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]'
+          if anchor not in t:
+              raise SystemExit('macOS runtime section not found in board.toml')
+          if 'runtime_job_dir' not in t:
+              insert = (fix / 'board-fix.toml').read_text().strip().replace(
+                  '"sheng-runtime-fix/jobs"', '"device/sheng-runtime-fix-jobs"')
+              lines = t.splitlines()
+              out, placed = [], False
+              for line in lines:
+                  out.append(line)
+                  if line.strip() == anchor and not placed:
+                      out.append(insert)
+                      placed = True
+              board.write_text('\n'.join(out) + '\n')
+          rt = tomllib.loads(board.read_text())['os_overrides']['macos-27.3-26C5035r']['payload']['runtime']
+          print('runtime job:', rt.get('runtime_jobs'), rt.get('runtime_job_dir'))
+          print('job files:', sorted(str(p.relative_to(jobs)) for p in jobs.rglob('*') if p.is_file()))
+          PY
 
       - name: Build image set and firmware
         id: build-images
@@ -856,7 +969,7 @@ jobs:
         if: always() && steps.build-cache.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-build-v2-${{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/gpu-reference
@@ -875,6 +988,7 @@ jobs:
         with:
           key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
           path: |
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/kernel-inputs.json
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/xnu-inputs.json
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot

@@ -1,0 +1,111 @@
+# sheng-bt-touchpad
+
+Third-party Bluetooth keyboard/touchpad (VID `0x3151`, PID `0x1020`) support for the
+Xiaomi Pad 6S Pro (`sheng`) on UniXNU macOS 27.3.
+
+The device is a **classic Bluetooth HID** keyboard with an integrated touchpad.  Its
+HID report descriptor has one keyboard collection and one touchpad collection in the
+same top-level HID device.  macOS keeps both in a **single** `IOHIDInterface` (primary
+usage `1/6`, keyboard); it does not expose the touchpad as a separate interface.  The
+system's `AppleUserHIDEventDriver` therefore handles the keyboard, and the touchpad
+report (report ID 6) is ignored: there is no trackpad panel and no pointer input.
+
+This bundle adds:
+
+- **Kernel patch** (`device.patch`, applies to the author's `UniXNU-sheng`
+  `huanmeng/main` commit `367aba2101`):
+  - a virtual `ShengBtTrackpad` (an `IOHIDDevice` with the existing Apple FIFO
+    multitouch descriptor, `Built-In`, and the touchpad surface feature report
+    `0xD9` changed from `9350 x 5550` to `12800 x 6300`), created at boot on
+    `IOHIDResource`;
+  - the host-tested `bt_touchpad.c` translator (17-byte report ID 6 ->
+    `MTCompactV7` 0x31);
+  - a writable `kern.unixnu_bt_touch` sysctl (root-only) for one 17-byte report.
+- **User-space reader** (`sheng-bt-trackpad.c`): matches the Bluetooth HID device
+  by VID `0x3151` / PID `0x1020` with `IOHIDManager` (the device's primary usage is
+  keyboard `1/6`), listens for report ID 6, and writes each report to
+  `kern.unixnu_bt_touch`.  It does **not** seize the device and does not interfere
+  with the keyboard's event driver.
+
+The daemon runs as a root `LaunchDaemon` and is packaged by the build workflow's
+`sheng-runtime-fix` runtime job.  It is signed with
+`com.apple.hid.manager.user-access-keyboard` (see `sheng-bt-trackpad.entitlements`):
+the IOHID user client marks a keyboard-class client invalid unless it is a privileged
+console process or holds this entitlement.  The kernel virtual trackpad is independent
+of the daemon; it appears as a built-in Apple trackpad at boot.  The daemon starts
+feeding it once the Bluetooth keyboard is connected.
+
+## Building
+
+Put both directories at the root of the workspace repository
+(`.github/workflows/`, `sheng-runtime-fix/`, `sheng-bt-touchpad/`) and run the updated
+`build-macos.yml` with:
+
+- `runtime_fixes = true` (the workflow default) — stages the reader binary and both
+  LaunchDaemons;
+- `device_ref = 367aba21016358c0ad2ce2d08fef32a514ab0136` and
+  `core_ref = 716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa` (the workflow defaults) — the
+  patches are generated for these pins.
+
+The workflow applies `sheng-bt-touchpad/device.patch` to the `device` checkout before
+building and compiles/signs `sheng-bt-trackpad` on the macOS runner.
+
+## Verification on the tablet
+
+After boot with the Bluetooth keyboard connected:
+
+```sh
+# daemon log
+cat /var/log/sheng-bt-trackpad.log
+
+# kernel probe log (the kernel log, not the unified log)
+# expected: [bt-touchpad] virtual trackpad started
+dmesg | grep bt-touchpad      # or the boot log used by this port
+
+# the sysctl must exist
+sysctl kern.unixnu_bt_touch
+
+# the virtual device is a FIFO trackpad (Apple Internal Keyboard / Trackpad)
+ioreg -l -w0 -r -c IOHIDInterface | \
+  grep -E 'IOHIDInterface|Transport|PrimaryUsage|VendorID|ProductID|AppleUserHIDEventDriver|Built-In'
+```
+
+`System Settings -> Trackpad` should then exist.  Touchpad movement/gestures are
+native Apple multitouch; the physical keyboard remains with the system driver.
+
+## Disable
+
+- Boot argument `bt-touchpad=0` disables both the kernel virtual trackpad and the
+  sysctl (the daemon logs one `ENOTSUP` and stays idle).
+- Or build with `runtime_fixes = false` and do not apply `device.patch`.
+- The kernel patch does not modify the keyboard path.
+
+## Host test of the translator
+
+The same `bt_touchpad.c` that the device patch places in `package/` is included here
+with its host test:
+
+```sh
+gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I . bt_touchpad.c test_bt_touchpad.c -o test_bt_touchpad
+./test_bt_touchpad
+```
+
+It covers first contact, touch continuation, lift plus empty frame, two contacts
+with one lift, button frames, three contacts, a long-gap restart, a bad report ID
+and coordinate clamping under ASan/UBSan.
+
+## Notes
+
+- The user-space reader is an additional `IOHIDDevice` client; it does not replace
+  `AppleUserHIDEventDriver`.  If it cannot be opened, the daemon log says so.  On a
+  stock macOS input-monitoring TCC can restrict reading keyboard-class devices; this
+  image runs the daemon as root and does not have a TCC prompt.  If no reports reach
+  the daemon, check `log show --predicate 'process == "sheng-bt-trackpad"'`.
+- The virtual trackpad's D9 surface was derived from the HID physical units
+  (`0x11`, exponent `-2`): logical X 0..1414 = 12.80 cm, Y 0..700 = 6.30 cm.
+  The logical-to-MT mapping is in `bt_touchpad.c`.
+- The kernel patch was written against the author's pinned `UniXNU-sheng` commit.
+  If the workflow's `device_ref` moves, regenerate the patch from the current
+  `KeyboardCover.cpp`/`KeyboardProbe.cpp`/`BootDiagExport.c`/`LegacyDisplayProbe.cpp`
+  and `scripts/build-gop-legacy-display-27.py`.

@@ -1,0 +1,48 @@
+--- scripts/build-boot-runtime.py
++++ scripts/build-boot-runtime.py
+@@ -410,6 +410,33 @@
+     return staged, report
+ 
+ 
++def build_runtime_job_runtime(addon, work, out, job_dir, target='macos27'):
++    """Stage a board-supplied runtime job (bin/ + Library/LaunchDaemons/ + state/) into the macOS runtime addon.
++
++    job_dir holds the files as they appear below /private/var/ngpu (bin/, Library/LaunchDaemons/, state/).
++    The LaunchDaemon plists go below Library/LaunchDaemons of the addon; on boot the kernel writes
++    them to /Library/LaunchDaemons and the binaries to /private/var/ngpu."""
++    if target != 'macos27' or addon is None:
++        raise ValueError('runtime jobs require a macOS runtime addon')
++    source = Path(job_dir)
++    if not source.is_absolute():
++        source = ROOT.parent / job_dir
++    for needed in ('bin', 'Library/LaunchDaemons'):
++        if not (source / needed).is_dir():
++            raise ValueError(f'runtime job dir {source} lacks {needed}/')
++    candidate = work / 'runtime-jobs-addon.bin'
++    dirs = ['bin', source / 'bin', 'Library/LaunchDaemons', source / 'Library/LaunchDaemons']
++    if (source / 'state').is_dir():
++        dirs += ['state', source / 'state']
++    script('addon-add-dir.py', addon, candidate, *dirs)
++    staged = out / 'runtime-jobs-addon.bin'
++    candidate.replace(staged)
++    report = {'job_dir': str(source),
++              'files': sorted(str(p.relative_to(source)) for p in source.rglob('*') if p.is_file())}
++    (out / 'runtime-jobs.json').write_text(json.dumps(report, indent=2) + '\n')
++    return staged, report
++
++
+ def build_session_restorer_runtime(addon, work, out, target='macos27'):
+     """Build and stage the wallpaper-first ordered sheng-session-restorer LaunchAgent into the macOS runtime addon."""
+     if target != 'macos27' or addon is None:
+@@ -647,6 +674,11 @@
+             # macOS: event-driven Low/High Power Mode bridge daemon (/private/var/ngpu/bin/sheng-power-bridge) + LaunchDaemon.
+             if request.get('power_bridge', True):
+                 addon, power_bridge_report = build_power_bridge_runtime(addon, work, out, request['target'])
++            # macOS: board-supplied runtime job (bin/ + Library/LaunchDaemons/ + state/) for the payload addon.
++            # Set runtime_jobs = true and runtime_job_dir = "/abs/path" in board.toml [payload.runtime].
++            if request.get('runtime_jobs') and request.get('runtime_job_dir'):
++                addon, runtime_jobs_report = build_runtime_job_runtime(
++                    addon, work, out, request['runtime_job_dir'], request['target'])
+             # macOS: wallpaper-first, lightweight-first serial session restorer (/private/var/ngpu/bin/sheng-session-restorer)
+             # + Aqua LaunchAgent (/Library/LaunchAgents/org.unixnu.sheng-session-restorer.plist). Opt out with session_restorer=false.
+             if request.get('session_restorer', True):
