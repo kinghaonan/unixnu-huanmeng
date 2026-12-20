@@ -14,10 +14,10 @@ This bundle adds:
 
 - **Kernel patch** (`device.patch`, applies to the author's `UniXNU-sheng`
   `huanmeng/main` commit `367aba2101`):
-  - a virtual `ShengBtTrackpad` (an `IOHIDDevice` with the existing Apple FIFO
-    multitouch descriptor, `Built-In`, and the touchpad surface feature report
-    `0xD9` changed from `9350 x 5550` to `12800 x 6300`), created at boot on
-    `IOHIDResource`;
+  - a virtual Apple FIFO trackpad built from the existing `ShengTrackpadCover`
+    class with a `btSurface` flag (so feature report `0xD9` is `12800 x 6300`),
+    created at boot on `IOHIDResource`; reuse avoids a second class/metaclass and
+    its `__eh_frame` entry in the prelink text;
   - a writable `kern.unixnu_bt_touch` sysctl (root-only) that accepts one
     `MTCompactV7` frame and injects it into the virtual trackpad.
 - **User-space reader** (`sheng-bt-trackpad.c` + `bt_touchpad.c`): matches the
@@ -46,7 +46,10 @@ Put both directories at the root of the workspace repository
 - `device_ref = 367aba21016358c0ad2ce2d08fef32a514ab0136`,
   `core_ref = 716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa` and
   `native_metal_ref = 075856095fb2deae8e5b3e92da80a7fcae8124ed` (the workflow
-  defaults) — the patches are generated for these pins.
+  defaults) — the patches are generated for these pins;
+- `kernel_extra_cflags = -fno-asynchronous-unwind-tables` (the workflow default)
+  — drops the 1,712-byte `__eh_frame` from the kernel's `__TEXT` segment so the
+  native kernel fits the Apple kernelcache prelink window.
 
 The workflow applies `sheng-bt-touchpad/device.patch` to the `device` checkout before
 building and compiles/signs `sheng-bt-trackpad` (with `bt_touchpad.c`) on the macOS
@@ -61,7 +64,7 @@ After boot with the Bluetooth keyboard connected:
 cat /var/log/sheng-bt-trackpad.log
 
 # kernel probe log (the kernel log, not the unified log)
-# expected: [bt-touchpad] virtual trackpad started
+# expected: bt-touchpad up
 dmesg | grep bt-touchpad      # or the boot log used by this port
 
 # the sysctl must exist
@@ -107,10 +110,15 @@ and coordinate clamping under ASan/UBSan.
 - The virtual trackpad's D9 surface was derived from the HID physical units
   (`0x11`, exponent `-2`): logical X 0..1414 = 12.80 cm, Y 0..700 = 6.30 cm.
   The logical-to-MT mapping is in `bt_touchpad.c`.
-- The translator moved from the kernel to the user-space reader because the first
-  kernel build exceeded the Apple kernelcache `__PRELINK_TEXT` window by 0x3b8
-  bytes (`No room for 0x1dbf08 bytes ... largest free run is 0x1db750`).  The kernel
-  now only carries the virtual trackpad, its probe and the frame-injection sysctl.
+- The first kernel build overflowed the Apple kernelcache `__PRELINK_TEXT` window
+  by 0x3b8 bytes (`No room for 0x1dbf08 bytes ... largest free run is 0x1db750`).
+  The overflow was in native `__TEXT` (constants/strings plus the 1,712-byte
+  `__eh_frame`), not in the 17-byte report translator: moving the translator to
+  user space left the `__TEXT` size unchanged.  The kernel patch now reuses
+  `ShengTrackpadCover` instead of adding a second class, the probe logs are
+  shortened, and the workflow defaults `kernel_extra_cflags` to
+  `-fno-asynchronous-unwind-tables` to drop `__eh_frame`.  The translator stays in
+  the user-space reader.
 - The kernel patch was written against the author's pinned `UniXNU-sheng` commit.
   If the workflow's `device_ref` moves, regenerate the patch from the current
   `KeyboardCover.cpp`/`KeyboardProbe.cpp`/`BootDiagExport.c`/`LegacyDisplayProbe.cpp`.

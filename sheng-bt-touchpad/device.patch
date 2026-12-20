@@ -37,7 +37,7 @@ index 5e52736..0854d1c 100644
  static const char d_diag_req[] BDE_DC = "Request one enabled diagnostic export";
  static const char d_diag_st[] BDE_DC = "Diagnostic export state";
 diff --git a/package/KeyboardCover.cpp b/package/KeyboardCover.cpp
-index 4d3d73b..fb4296c 100644
+index 4d3d73b..a942894 100644
 --- a/package/KeyboardCover.cpp
 +++ b/package/KeyboardCover.cpp
 @@ -121,6 +121,17 @@ const uint8_t kFeatureD9[] COVER_CONST = {
@@ -58,43 +58,53 @@ index 4d3d73b..fb4296c 100644
  const uint8_t kFeatureD0[] COVER_CONST = {
      0xd0, 0x02, 0x01, 0x00, 0x10, 0x01, 0x00, 0x1a, 0x00, 0x02, 0x10, 0x02, 0x01, 0x0c, 0x02, 0x00
  };
-@@ -240,6 +251,34 @@ public:
+@@ -148,6 +159,7 @@ class ShengTrackpadCover : public IOHIDDevice {
+     IOCommandGate *gate = nullptr;
+     IOBufferMemoryDescriptor *inputReport = nullptr;
+     bool gateAdded = false, stopping = false, reporting = false;
++    bool btSurface = false;
+ 
+     static IOReturn submitAction(OSObject *owner, void *bytes, void *length, void *, void *) {
+         ShengTrackpadCover *self = OSDynamicCast(ShengTrackpadCover, owner);
+@@ -168,6 +180,7 @@ class ShengTrackpadCover : public IOHIDDevice {
+ public:
+     using IOHIDDevice::getReport;
+     using IOHIDDevice::setReport;
++    void setBtSurface(bool value) {btSurface = value;}
+     void deliver(const uint8_t *bytes, uint32_t length) {
+         if (!gate || !bytes || !length || length > kLongestTrackpadReport) return;
+         uint8_t copy[kLongestTrackpadReport];
+@@ -192,7 +205,7 @@ public:
+         switch (static_cast<uint8_t>(options & 0xff)) {
+         case 0xd1: bytes = kFeatureD1; total = sizeof kFeatureD1; break;
+         case 0xd3: bytes = kFeatureD3; total = sizeof kFeatureD3; break;
+-        case 0xd9: bytes = kFeatureD9; total = sizeof kFeatureD9; break;
++        case 0xd9: bytes = btSurface ? kFeatureD9Bt : kFeatureD9; total = sizeof kFeatureD9; break;
+         case 0xd0: bytes = kFeatureD0; total = sizeof kFeatureD0; break;
+         case 0xa1: bytes = kFeatureA1; total = sizeof kFeatureA1; break;
+         case 0x7f: bytes = kFeature7F; total = sizeof kFeature7F; break;
+@@ -240,6 +253,19 @@ public:
      }
  };
  OSDefineMetaClassAndStructors(ShengTrackpadCover, IOHIDDevice)
 +
-+// A second Apple built-in multitouch trackpad for the standard HID touchpad of the Bluetooth keyboard
-+// (VID 3151 / PID 1020).  It shares the cover's descriptor and feature reports, but reports the
-+// Bluetooth touchpad's 12.80 cm x 6.30 cm sensor surface in 0xD9.
-+class ShengBtTrackpad : public ShengTrackpadCover {
-+    OSDeclareDefaultStructors(ShengBtTrackpad)
-+public:
-+    IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override {
-+        if (report && type == kIOHIDReportTypeFeature && (options & 0xff) == 0xd9) {
-+            const IOByteCount total = sizeof kFeatureD9Bt;
-+            if (IOBufferMemoryDescriptor *buf = OSDynamicCast(IOBufferMemoryDescriptor, report)) {
-+                if (buf->getCapacity() < total) return kIOReturnNoSpace;
-+                buf->setLength(total);
-+            } else if (report->getLength() < total) {
-+                return kIOReturnNoSpace;
-+            }
-+            return report->writeBytes(0, kFeatureD9Bt, total) == total ? kIOReturnSuccess : kIOReturnNoSpace;
-+        }
-+        return ShengTrackpadCover::getReport(report, type, options);
-+    }
-+};
-+OSDefineMetaClassAndStructors(ShengBtTrackpad, ShengTrackpadCover)
-+
-+extern "C" IOService *sheng_bt_trackpad_allocate(void) { return new ShengBtTrackpad; }
++// The Bluetooth touchpad uses the same FIFO multitouch device as the keyboard cover, with its
++// own D9 surface (12.80 cm x 6.30 cm).  Reusing ShengTrackpadCover avoids a second class,
++// metaclass and __eh_frame entry in the kernel's prelink text.
++extern "C" IOService *sheng_bt_trackpad_allocate(void) {
++    ShengTrackpadCover *trackpad = new ShengTrackpadCover;
++    if (trackpad) trackpad->setBtSurface(true);
++    return trackpad;
++}
 +extern "C" void sheng_bt_trackpad_deliver(IOService *device, const uint8_t *bytes, uint32_t length) {
-+    ShengBtTrackpad *trackpad = OSDynamicCast(ShengBtTrackpad, device);
++    ShengTrackpadCover *trackpad = OSDynamicCast(ShengTrackpadCover, device);
 +    if (trackpad && bytes && length) trackpad->deliver(bytes, length);
 +}
  #endif
  
  class ShengKeyboardCover : public IOHIDDevice {
 diff --git a/package/KeyboardProbe.cpp b/package/KeyboardProbe.cpp
-index 86412ea..528cee0 100644
+index 86412ea..7a8ccf7 100644
 --- a/package/KeyboardProbe.cpp
 +++ b/package/KeyboardProbe.cpp
 @@ -56,6 +56,10 @@ extern "C" void sheng_keyboard_cover_input(IOService *, const uint8_t *, uint32_
@@ -148,14 +158,14 @@ index 86412ea..528cee0 100644
 +    if (!enabled) return;
 +    (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
 +    if (!sheng_keyboard_cover_register()) {
-+        IOLog("[bt-touchpad] keyboard cover classes not registered\n");
++        IOLog("bt-touchpad failed\n");
 +        return;
 +    }
 +    OSDictionary *match = IOService::serviceMatching("IOHIDResource");
 +    IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
 +    OSSafeReleaseNULL(match);
 +    if (!resource) {
-+        IOLog("[bt-touchpad] no IOHIDResource\n");
++        IOLog("bt-touchpad failed\n");
 +        return;
 +    }
 +    IOService *device = sheng_bt_trackpad_allocate();
@@ -169,11 +179,11 @@ index 86412ea..528cee0 100644
 +            OSSafeReleaseNULL(device);
 +        } else {
 +            gShengBtTrackpad = device;
-+            IOLog("[bt-touchpad] virtual trackpad started\n");
++            IOLog("bt-touchpad up\n");
 +        }
 +    }
 +    OSSafeReleaseNULL(resource);
-+    if (!startedDevice) IOLog("[bt-touchpad] virtual trackpad not started\n");
++    if (!startedDevice) IOLog("bt-touchpad failed\n");
 +}
 +#endif
 diff --git a/package/LegacyDisplayProbe.cpp b/package/LegacyDisplayProbe.cpp
