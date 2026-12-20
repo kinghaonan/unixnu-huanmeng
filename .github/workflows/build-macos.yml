@@ -7,7 +7,7 @@ name: sheng macOS image build
 #   UniXNU         716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa
 #   UniXNU-sheng   367aba21016358c0ad2ce2d08fef32a514ab0136
 #   uefi-sheng     ec496e3ff2d4edf7df3fb06800397f44d776820c
-#   NativeMetal    075856095fb2880f5f7a15f63b8c7bb24bc0a0a6 (see manifest/repos-sync.json)
+#   NativeMetal    075856095fb2deae8e5b3e92da80a7fcae8124ed (see manifest/repos-sync.json)
 #
 # What is in this image (hardware-verified in the cd88dp6-16k baseline):
 #   - Xiaomi Focus Pen / Smart Pen Gen 2 (touch-pen=1, BLE pressure) - default ON
@@ -63,7 +63,7 @@ on:
       native_metal_ref:
         description: NativeMetal ref (commit pinned by the manifest)
         type: string
-        default: 075856095fb2880f5f7a15f63b8c7bb24bc0a0a6
+        default: 075856095fb2deae8e5b3e92da80a7fcae8124ed
       use_forks:
         description: Clone the fork owner instead of the UniXNU upstream org
         type: boolean
