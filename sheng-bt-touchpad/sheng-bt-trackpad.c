@@ -9,16 +9,15 @@
  * The translator lives here rather than in the kernel because the kernel's
  * __PRELINK_TEXT window in the Apple kernelcache is nearly full.
  */
-#define _POSIX_C_SOURCE 200809L
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/hid/IOHIDKeys.h>
 #include <IOKit/hid/IOHIDManager.h>
+#include <mach/mach_time.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
-#include <time.h>
 
 #include "bt_touchpad.h"
 
@@ -28,11 +27,10 @@ static struct bt_touchpad_state g_state;
 
 static uint32_t now_ms(void)
 {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    static mach_timebase_info_data_t info;
+    if (info.denom == 0 && mach_timebase_info(&info) != KERN_SUCCESS)
         return 0;
-    return (uint32_t)((uint64_t)ts.tv_sec * 1000u +
-                      (uint64_t)ts.tv_nsec / 1000000u);
+    return (uint32_t)((mach_absolute_time() * info.numer / info.denom) / 1000000u);
 }
 
 static void send_frame(const uint8_t *frame, unsigned length)
