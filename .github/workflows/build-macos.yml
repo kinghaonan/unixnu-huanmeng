@@ -24,8 +24,9 @@ name: sheng macOS image build
 #   - the Data seed is NOT cached (a fresh random seed never matches the existing userdata:
 #     black screen with only a pointer); touch-pen=1 is the pinned default, reflashing only
 #     vendor_boot_b keeps the same seed
-#   - boot image: the v4/GKI header is what this unit's ABL runs; the CI job also emits the
-#     vendor_boot that carries the compressed payload
+#   - boot image: the ~1 MiB v4 image is what this dual-boot unit boots (fastboot boot UEFI-sheng.img,
+#     then flash boot_a); the payload travels through winesp:\EFI\UniXNU\Payloads\, not vendor_boot.
+#     vendor_boot packing stays available (vendor_boot=true) for a single-system flash and needs a stock dump.
 #   - optional runtime job (sheng-runtime-fix): Dock heal, charging guard, opt-in GUI auth and
 #     pen-modal control, plus the sheng-bt-trackpad reader, staged into the payload addon by a small
 #     patch to scripts/build-boot-runtime.py
@@ -101,9 +102,9 @@ on:
         type: boolean
         default: true
       vendor_boot:
-        description: Pack the payload into vendor_boot from a stock template (needs stock_vendor_boot present)
+        description: Pack the payload into vendor_boot from a stock template (needs stock_vendor_boot present; single-system only)
         type: boolean
-        default: true
+        default: false
       stock_vendor_boot:
         description: Repo path to your own stock vendor_boot.img (only when vendor_boot=true; proprietary, keep in a private fork)
         type: string
