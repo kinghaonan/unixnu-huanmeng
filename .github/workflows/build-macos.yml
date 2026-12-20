@@ -277,16 +277,16 @@ jobs:
           done
 
       # The kernel side of the Bluetooth touchpad: a virtual Apple FIFO trackpad (D9 12800x6300) and a
-      # writable kern.unixnu_bt_touch sysctl.  The core patch strips __TEXT,__eh_frame before prelink so
-      # the larger __TEXT segment fits the 0x1db000 whole-page window.
+      # writable kern.unixnu_bt_touch sysctl.  The XnuPrelink patch makes the layout ignore the native
+      # __TEXT,__eh_frame tail so the larger __TEXT fits the 0x1db000 whole-page window.
       - name: Apply Bluetooth touchpad kernel patches
         run: |
           patch=$(pwd)/workspace/sheng-bt-touchpad/device.patch
           git -C device apply --check "$patch"
           git -C device apply "$patch"
           prelink_patch=$(pwd)/workspace/sheng-bt-touchpad/prelink-eh-frame.patch
-          git -C UniXNU apply -p0 --check "$prelink_patch"
-          git -C UniXNU apply -p0 "$prelink_patch"
+          git -C UniXNU/kits/XnuPrelink apply -p0 --check "$prelink_patch"
+          git -C UniXNU/kits/XnuPrelink apply -p0 "$prelink_patch"
 
       - uses: actions/setup-python@v5
         with:
