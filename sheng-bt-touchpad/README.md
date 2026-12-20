@@ -22,10 +22,11 @@ This bundle adds:
     `MTCompactV7` frame and injects it into the virtual trackpad.
 - **Prelink patch** (`prelink-eh-frame.patch`, applies to
   `UniXNU/scripts/build-xnu-4k-baseline.sh`): strips the native kernel's
-  `__TEXT,__eh_frame` (0x6b0 = 1,712 bytes) after the link and before XnuPrelink.
-  With the `-Oz` build the native `__TEXT` is 0x1db4d8 against the 0x1db000
-  whole-page window; removing `__eh_frame` yields 0x1dae28, leaving 472 bytes of
-  slack.
+  `__TEXT,__eh_frame` (0x6b0 = 1,712 bytes) after the link and before XnuPrelink,
+  using Apple's `segedit` (the kernel's `LC_SEGMENT_SPLIT_INFO` load command is
+  not supported by `llvm-objcopy`).  With the `-Oz` build the native `__TEXT` is
+  0x1db4d8 against the 0x1db000 whole-page window; removing `__eh_frame` yields
+  0x1dae28, leaving 472 bytes of slack.
 - **User-space reader** (`sheng-bt-trackpad.c` + `bt_touchpad.c`): matches the
   Bluetooth HID device by VID `0x3151` / PID `0x1020` with `IOHIDManager` (the
   device's primary usage is keyboard `1/6`), listens for report ID 6, translates
