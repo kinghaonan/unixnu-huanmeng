@@ -1,46 +1,36 @@
 diff --git a/package/BootDiagExport.c b/package/BootDiagExport.c
-index 5e52736..85490e7 100644
+index 5e52736..0854d1c 100644
 --- a/package/BootDiagExport.c
 +++ b/package/BootDiagExport.c
-@@ -14,6 +14,9 @@
- #include <sys/sysctl.h>
- #include <IOKit/IOLib.h>
- #include <pexpert/pexpert.h>
-+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-+#include "bt_touchpad.h"
-+#endif
- 
- #define BDE_DC __attribute__((section("__DATA_CONST,__const")))
- 
-@@ -28,6 +31,7 @@ extern void native_hid_pen_keymap_ready(unsigned);
+@@ -28,6 +28,7 @@ extern void native_hid_pen_keymap_ready(unsigned);
  extern void native_hid_pen_ble_telemetry(uint64_t out[6]) __attribute__((weak_import));
  extern void native_hid_pen_ble_last_id(uint32_t *vid, uint32_t *pid) __attribute__((weak_import));
  extern volatile uint32_t native_pen_thp_diag[8] __attribute__((weak_import));
-+void sheng_bt_trackpad_input(const unsigned char *, unsigned);
++void sheng_bt_trackpad_frame(const unsigned char *, unsigned);
  // A bounded local preference only. This does not grant access to pen input.
  static int unixnu_pen_motion SYSCTL_HANDLER_ARGS {
  #pragma unused(oidp, arg1, arg2)
-@@ -76,6 +80,25 @@ static int unixnu_pen_input SYSCTL_HANDLER_ARGS {
+@@ -76,6 +77,25 @@ static int unixnu_pen_input SYSCTL_HANDLER_ARGS {
  static const char d_pen_input[] BDE_DC = "Local Focus Pen pressure and barrel state";
  SYSCTL_PROC(_kern, OID_AUTO, unixnu_pen_input, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED,
              NULL, 0, unixnu_pen_input, "S", d_pen_input);
 +
-+// One 17-byte report-6 frame from the Bluetooth touchpad; the user-space reader (sheng-bt-trackpad)
-+// writes it and the kernel injects the decoded contacts into the virtual Apple trackpad.
++// One MTCompactV7 frame (0x31 report ID + header/contacts) from the user-space Bluetooth
++// reader; the kernel injects it into the virtual Apple trackpad.  The reader translates the
++// 17-byte HID report 6 in user space to keep the kernel prelink text inside its cache window.
 +static int unixnu_bt_touch SYSCTL_HANDLER_ARGS {
 +#pragma unused(oidp, arg1, arg2)
 +  unsigned enabled = 1;
 +  PE_parse_boot_argn("bt-touchpad", &enabled, sizeof enabled);
 +  if (!enabled) return ENOTSUP;
-+  if (!req->newptr || req->newlen != BT_TOUCHPAD_REPORT_LEN) return EINVAL;
-+  unsigned char report[BT_TOUCHPAD_REPORT_LEN];
-+  const int result = SYSCTL_IN(req, report, sizeof report);
++  if (!req->newptr || req->newlen < 4 || req->newlen > 144) return EINVAL;
++  unsigned char frame[144];
++  const int result = SYSCTL_IN(req, frame, req->newlen);
 +  if (result) return result;
-+  if (report[0] != BT_TOUCHPAD_REPORT_ID) return EINVAL;
-+  sheng_bt_trackpad_input(report, sizeof report);
++  sheng_bt_trackpad_frame(frame, (unsigned)req->newlen);
 +  return 0;
 +}
-+static const char d_bt_touch[] BDE_DC = "Bluetooth touchpad input report 6";
++static const char d_bt_touch[] BDE_DC = "Bluetooth touchpad MTCompactV7 frame";
 +SYSCTL_PROC(_kern, OID_AUTO, unixnu_bt_touch, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED,
 +            NULL, 0, unixnu_bt_touch, "S", d_bt_touch);
  #endif
@@ -104,21 +94,10 @@ index 4d3d73b..fb4296c 100644
  
  class ShengKeyboardCover : public IOHIDDevice {
 diff --git a/package/KeyboardProbe.cpp b/package/KeyboardProbe.cpp
-index 86412ea..5b29e1e 100644
+index 86412ea..528cee0 100644
 --- a/package/KeyboardProbe.cpp
 +++ b/package/KeyboardProbe.cpp
-@@ -48,6 +48,10 @@ extern "C" {
- #endif
- }
- 
-+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-+#include "bt_touchpad.c"
-+#endif
-+
- extern kmod_info_t g_kernel_kmod_info;
- extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
- extern "C" void sheng_keyboard_cover_static_init(void) __asm__("__GLOBAL__sub_I_KeyboardCover.cpp");
-@@ -56,6 +60,10 @@ extern "C" void sheng_keyboard_cover_input(IOService *, const uint8_t *, uint32_
+@@ -56,6 +56,10 @@ extern "C" void sheng_keyboard_cover_input(IOService *, const uint8_t *, uint32_
  extern "C" void sheng_keyboard_cover_enable(IOService *, bool);
  extern "C" void sheng_keyboard_cover_tick(IOService *);
  extern "C" void sheng_keyboard_cover_output_sink(void (*)(void *, uint8_t), void *);
@@ -129,7 +108,7 @@ index 86412ea..5b29e1e 100644
  extern "C" void sheng_battery_keyboard_attached(int) __attribute__((weak_import));
  extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
  extern "C" int armcpu_spi_share(uint32_t, void (*)(void *), void *) __attribute__((weak_import));
-@@ -629,6 +637,13 @@ void resumeCover() {
+@@ -629,6 +633,13 @@ void resumeCover() {
  lid_clamshell gClamshell = LID_CLAMSHELL_INIT;   // the keyboard thread's only
  #endif
  }  // namespace
@@ -143,22 +122,19 @@ index 86412ea..5b29e1e 100644
  extern "C" void sheng_backlight_lid(bool closed) __attribute__((weak_import));   // AppleARMBacklight.cpp
  namespace {
  
-@@ -1232,3 +1247,56 @@ extern "C" void sheng_keyboard_probe(void) {
+@@ -1232,3 +1243,53 @@ extern "C" void sheng_keyboard_probe(void) {
      if (kernel_thread_start(keyboardThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
      else fail(8, -12);
  }
 +
 +#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 +static IOService *gShengBtTrackpad = nullptr;
-+static struct bt_touchpad_state gShengBtState = {};
 +
-+// Feed one report-6 frame from the user-space Bluetooth HID reader (kern.unixnu_bt_touch).
-+extern "C" void sheng_bt_trackpad_input(const uint8_t *report, unsigned length) {
-+    if (!gShengBtTrackpad || !report || length != BT_TOUCHPAD_REPORT_LEN) return;
-+    struct bt_touchpad_batch batch;
-+    const unsigned count = bt_touchpad_report(&gShengBtState, report, (uint32_t)nowMs(), &batch);
-+    for (unsigned i = 0; i < count; ++i)
-+        sheng_bt_trackpad_deliver(gShengBtTrackpad, batch.data[i], batch.length[i]);
++// Accept one MTCompactV7 frame (0x31 report ID plus header/contacts) from the user-space Bluetooth
++// reader and inject it into the virtual Apple trackpad.  The translator lives in user space to keep
++// the kernel's prelink text inside the Apple cache window.
++extern "C" void sheng_bt_trackpad_frame(const uint8_t *frame, unsigned length) {
++    if (gShengBtTrackpad && frame && length) sheng_bt_trackpad_deliver(gShengBtTrackpad, frame, length);
 +}
 +
 +// Publish one Apple built-in multitouch trackpad (FIFO transport) and feed it from the physical Bluetooth
@@ -224,354 +200,3 @@ index 53f69b3..86c1593 100644
      IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;
      native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
      // The IOSurface root service: iOS and iPadOS name it IOCoreSurfaceRoot; macOS leaves it unnamed, so its name is its class,
-diff --git a/package/bt_touchpad.c b/package/bt_touchpad.c
-new file mode 100644
-index 0000000..a680baf
---- /dev/null
-+++ b/package/bt_touchpad.c
-@@ -0,0 +1,236 @@
-+// SPDX-License-Identifier: BSD-2-Clause-Patent
-+/*
-+ * Bluetooth HID touchpad -> Apple MTCompactV7 translator (host-testable).
-+ * See bt_touchpad.h for the report layout this consumes.
-+ */
-+#include "bt_touchpad.h"
-+
-+#include <string.h>
-+
-+/* A pointer that pauses longer than this and then jumps is a new contact. */
-+#define BT_TOUCHPAD_GAP_MS 60u
-+#define BT_TOUCHPAD_JUMP_COUNTS 200
-+
-+static uint32_t bt_next_ts21(struct bt_touchpad_state *state, uint32_t target_ms)
-+{
-+    if (!state->ts_started) {
-+        state->ts_started = 1;
-+        state->last_ts21 = target_ms;
-+    } else if ((int32_t)(target_ms - state->last_ts21) <= 0) {
-+        state->last_ts21 += 1u;
-+    } else {
-+        state->last_ts21 = target_ms;
-+    }
-+    return state->last_ts21 & 0x1fffffu;
-+}
-+
-+static void bt_pack_header(uint8_t out[4], uint8_t button, uint32_t ts21)
-+{
-+    const uint32_t hdr = ((uint32_t)(button & 1u)) | ((ts21 & 0x1fffffu) << 3);
-+    out[0] = BT_MT_REPORT_ID;
-+    out[1] = (uint8_t)(hdr & 0xffu);
-+    out[2] = (uint8_t)((hdr >> 8) & 0xffu);
-+    out[3] = (uint8_t)((hdr >> 16) & 0xffu);
-+}
-+
-+static void bt_pack_contact(uint8_t c[9], uint16_t x, uint16_t y,
-+                            uint8_t cstate, uint8_t pressure, uint8_t slot_id)
-+{
-+    if (x > BT_TOUCHPAD_X_MAX) x = (uint16_t)BT_TOUCHPAD_X_MAX;
-+    if (y > BT_TOUCHPAD_Y_MAX) y = (uint16_t)BT_TOUCHPAD_Y_MAX;
-+
-+    /* x: raw 0..1414 -> surface -6400..+6400 (0.01 mm).  MT x = raw_x * 2. */
-+    const int32_t raw_x =
-+        (int32_t)(((uint32_t)x * (BT_TOUCHPAD_SURFACE_WIDTH / 2u) +
-+                   (BT_TOUCHPAD_X_MAX / 2u)) / BT_TOUCHPAD_X_MAX) -
-+        (int32_t)(BT_TOUCHPAD_SURFACE_WIDTH / 4u);
-+    /* y: raw 0..700 -> surface 0..6300 (0.01 mm).  MT y = raw_y * 2 + 5000. */
-+    const int32_t raw_y =
-+        ((int32_t)y * (int32_t)(BT_TOUCHPAD_SURFACE_HEIGHT / BT_TOUCHPAD_Y_MAX) - 5000) / 2;
-+
-+    const uint32_t ux = (uint32_t)raw_x & 0x1fffu;
-+    const uint32_t uy = (uint32_t)raw_y & 0x1fffu;
-+
-+    c[0] = (uint8_t)(ux & 0xffu);
-+    c[1] = (uint8_t)(((ux >> 8) & 0x1fu) | ((uy & 0x07u) << 5));
-+    c[2] = (uint8_t)((uy >> 3) & 0xffu);
-+    c[3] = (uint8_t)(((uy >> 11) & 0x03u) | (2u << 2) |
-+                     (((uint32_t)cstate & 0x07u) << 5));
-+    if (cstate == BT_MT_OUT_OF_RANGE) {
-+        c[4] = 0;
-+        c[5] = 0;
-+        c[6] = 0;
-+        c[7] = 0;
-+    } else {
-+        c[4] = 100u;
-+        c[5] = 100u;
-+        c[6] = 30u;
-+        c[7] = pressure;
-+    }
-+    /* Bits 5..7 are the angle; 4 means none.  Bit 4 stays clear. */
-+    c[8] = (uint8_t)((slot_id & 0x0fu) | (4u << 5));
-+}
-+
-+static void bt_add_finger(struct bt_touchpad_finger list[BT_TOUCHPAD_FINGERS],
-+                          uint8_t *count, uint8_t id, uint16_t x, uint16_t y)
-+{
-+    for (uint8_t i = 0; i < *count; ++i) {
-+        if (list[i].contact_id == id) {
-+            list[i].x = x;
-+            list[i].y = y;
-+            return;
-+        }
-+    }
-+    if (*count < BT_TOUCHPAD_FINGERS) {
-+        list[*count].contact_id = id;
-+        list[*count].x = x;
-+        list[*count].y = y;
-+        ++(*count);
-+    }
-+}
-+
-+static void bt_commit_frame(struct bt_touchpad_state *state,
-+                            const struct bt_touchpad_finger *fingers, uint8_t nfingers,
-+                            uint8_t raw_buttons, uint32_t frame_ms,
-+                            struct bt_touchpad_batch *out)
-+{
-+    const uint8_t button = (raw_buttons & 1u) ? 1u : 0u;
-+    const int had_fingers = state->fingers_down != 0;
-+    const int paused = had_fingers && (frame_ms - state->at_ms > BT_TOUCHPAD_GAP_MS);
-+    state->at_ms = frame_ms;
-+
-+    uint8_t matched_slot[BT_TOUCHPAD_SLOTS] = {0};
-+    uint8_t retired_slot[BT_TOUCHPAD_SLOTS] = {0};
-+    int finger_slot[BT_TOUCHPAD_FINGERS];
-+    for (uint8_t i = 0; i < nfingers; ++i) finger_slot[i] = -1;
-+
-+    for (uint8_t i = 0; i < nfingers; ++i) {
-+        for (unsigned s = 0; s < BT_TOUCHPAD_SLOTS; ++s) {
-+            if (!state->slots[s].active || matched_slot[s] || retired_slot[s]) continue;
-+            if (state->slots[s].contact_id != fingers[i].contact_id) continue;
-+            const int32_t dx = (int32_t)fingers[i].x - (int32_t)state->slots[s].x;
-+            const int32_t dy = (int32_t)fingers[i].y - (int32_t)state->slots[s].y;
-+            const int32_t dist = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-+            if (paused && dist > BT_TOUCHPAD_JUMP_COUNTS) {
-+                retired_slot[s] = 1;
-+            } else {
-+                matched_slot[s] = 1;
-+                finger_slot[i] = (int)s;
-+            }
-+            break;
-+        }
-+    }
-+    for (unsigned s = 0; s < BT_TOUCHPAD_SLOTS; ++s) {
-+        if (state->slots[s].active && !matched_slot[s]) retired_slot[s] = 1;
-+    }
-+
-+    uint16_t used_mask = 0;
-+    for (unsigned s = 0; s < BT_TOUCHPAD_SLOTS; ++s) {
-+        if (matched_slot[s] || retired_slot[s]) used_mask |= (uint16_t)(1u << s);
-+    }
-+
-+    if (out->count >= BT_TOUCHPAD_MAX_OUT) return;
-+    uint8_t *frame = out->data[out->count];
-+    unsigned nrecords = 0;
-+    int had_retired = 0;
-+
-+    for (unsigned s = 0; s < BT_TOUCHPAD_SLOTS; ++s) {
-+        if (!retired_slot[s]) continue;
-+        bt_pack_contact(frame + 4 + 9 * nrecords, state->slots[s].x, state->slots[s].y,
-+                        BT_MT_OUT_OF_RANGE, 0u, (uint8_t)(s + 1u));
-+        ++nrecords;
-+        had_retired = 1;
-+        state->slots[s].active = 0;
-+    }
-+
-+    int primary_assigned = 0;
-+    for (uint8_t i = 0; i < nfingers; ++i) {
-+        int slot = finger_slot[i];
-+        uint8_t cstate = BT_MT_TOUCHING;
-+        if (slot < 0) {
-+            /* MultitouchSupport ends a path only after a frame without its
-+             * slot; a slot the last frame lifted waits one frame, unless no
-+             * other slot is free. */
-+            for (unsigned pass = 0; pass < 2 && slot < 0; ++pass) {
-+                const uint16_t avoid =
-+                    (uint16_t)(used_mask | (pass ? 0u : state->retired_last));
-+                for (unsigned s = 0; s < BT_TOUCHPAD_SLOTS; ++s) {
-+                    if (!(avoid & (uint16_t)(1u << s))) {
-+                        slot = (int)s;
-+                        used_mask |= (uint16_t)(1u << s);
-+                        break;
-+                    }
-+                }
-+            }
-+            if (slot < 0) continue;
-+            cstate = BT_MT_MAKE_TOUCH;
-+            state->slots[slot].active = 1;
-+            state->slots[slot].contact_id = fingers[i].contact_id;
-+        }
-+        state->slots[slot].x = fingers[i].x;
-+        state->slots[slot].y = fingers[i].y;
-+        const uint8_t pressure = (button && !primary_assigned) ? 100u : 10u;
-+        primary_assigned = 1;
-+        bt_pack_contact(frame + 4 + 9 * nrecords, fingers[i].x, fingers[i].y,
-+                        cstate, pressure, (uint8_t)(slot + 1));
-+        ++nrecords;
-+    }
-+
-+    unsigned active_now = 0;
-+    for (unsigned s = 0; s < BT_TOUCHPAD_SLOTS; ++s) {
-+        if (state->slots[s].active) ++active_now;
-+    }
-+    state->fingers_down = (uint8_t)active_now;
-+
-+    if (nrecords == 0 && button == state->buttons) return;
-+    state->buttons = button;
-+
-+    uint16_t retired_mask = 0;
-+    for (unsigned s = 0; s < BT_TOUCHPAD_SLOTS; ++s) {
-+        if (retired_slot[s]) retired_mask |= (uint16_t)(1u << s);
-+    }
-+    state->retired_last = retired_mask;
-+
-+    bt_pack_header(frame, button, bt_next_ts21(state, frame_ms));
-+    out->length[out->count] = (uint16_t)(4u + 9u * nrecords);
-+    ++out->count;
-+
-+    if (had_retired && active_now == 0 && button == 0 &&
-+        out->count < BT_TOUCHPAD_MAX_OUT) {
-+        uint8_t *empty = out->data[out->count];
-+        bt_pack_header(empty, 0u, bt_next_ts21(state, state->last_ts21 + 1u));
-+        out->length[out->count] = 4u;
-+        ++out->count;
-+        state->retired_last = 0; /* the empty frame lacks every slot */
-+    }
-+}
-+
-+void bt_touchpad_reset(struct bt_touchpad_state *state)
-+{
-+    if (state) memset(state, 0, sizeof(*state));
-+}
-+
-+unsigned bt_touchpad_report(struct bt_touchpad_state *state,
-+                            const uint8_t report[BT_TOUCHPAD_REPORT_LEN],
-+                            uint32_t now_ms,
-+                            struct bt_touchpad_batch *out)
-+{
-+    if (!out) return 0;
-+    out->count = 0;
-+    if (!state || !report || report[0] != BT_TOUCHPAD_REPORT_ID) return 0;
-+
-+    struct bt_touchpad_finger fingers[BT_TOUCHPAD_FINGERS];
-+    uint8_t nfingers = 0;
-+    for (unsigned i = 0; i < BT_TOUCHPAD_FINGERS; ++i) {
-+        const uint8_t *p = report + 2 + 5 * i;
-+        if (!(p[0] & 1u)) continue; /* Tip Switch */
-+        const uint8_t id = (uint8_t)((p[0] >> 2) & 0x3fu);
-+        const uint16_t x = (uint16_t)(p[1] | ((uint16_t)p[2] << 8));
-+        const uint16_t y = (uint16_t)(p[3] | ((uint16_t)p[4] << 8));
-+        bt_add_finger(fingers, &nfingers, id, x, y);
-+    }
-+
-+    bt_commit_frame(state, fingers, nfingers, (uint8_t)(report[1] & 3u),
-+                    now_ms, out);
-+    return out->count;
-+}
-diff --git a/package/bt_touchpad.h b/package/bt_touchpad.h
-new file mode 100644
-index 0000000..a893a60
---- /dev/null
-+++ b/package/bt_touchpad.h
-@@ -0,0 +1,90 @@
-+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
-+/*
-+ * Bluetooth HID touchpad -> Apple MTCompactV7 translator.
-+ *
-+ * Input: the 17-byte input report 6 of a standard HID touchpad (VID 3151,
-+ *        PID 1020) on the sheng unit.  Layout, from the device's pre-parsed
-+ *        caps:
-+ *          byte 0      report ID (6)
-+ *          byte 1      buttons (bit0 = Button 1, bit1 = Button 2, bits 2..7 unused)
-+ *          for each of 3 fingers, 5 bytes:
-+ *            byte 0    bit0 Tip Switch, bit1 Confidence, bits2..7 Contact ID
-+ *            bytes 1-2 X (little endian, logical 0..1414)
-+ *            bytes 3-4 Y (little endian, logical 0..700)
-+ *        Physical surface: 12.80 cm x 6.30 cm (HID units 0x11, exponent -2).
-+ *
-+ * Output: MTCompactV7 frames (report 0x31) for a virtual Apple multitouch
-+ *         trackpad whose sensor surface descriptor is 12800 x 6300 (0.01 mm),
-+ *         minX -6400, maxX +6400, minY 0, maxY +6300.
-+ */
-+#ifndef BT_TOUCHPAD_H
-+#define BT_TOUCHPAD_H
-+
-+#include <stdint.h>
-+
-+#ifdef __cplusplus
-+extern "C" {
-+#endif
-+
-+#define BT_TOUCHPAD_REPORT_ID 0x06u
-+#define BT_TOUCHPAD_REPORT_LEN 17u
-+#define BT_TOUCHPAD_FINGERS 3u
-+#define BT_TOUCHPAD_SLOTS 15u
-+#define BT_TOUCHPAD_MAX_OUT 4u
-+#define BT_TOUCHPAD_MAX_FRAME 160u
-+
-+/* Logical coordinate ranges of the HID report. */
-+#define BT_TOUCHPAD_X_MAX 1414u
-+#define BT_TOUCHPAD_Y_MAX 700u
-+/* Physical surface, in units of 0.01 mm (HID physical 12.80 cm x 6.30 cm). */
-+#define BT_TOUCHPAD_SURFACE_WIDTH 12800u
-+#define BT_TOUCHPAD_SURFACE_HEIGHT 6300u
-+
-+/* MTCompactV7 report ID and contact types. */
-+#define BT_MT_REPORT_ID 0x31u
-+#define BT_MT_MAKE_TOUCH 3u
-+#define BT_MT_TOUCHING 4u
-+#define BT_MT_OUT_OF_RANGE 7u
-+
-+struct bt_touchpad_finger {
-+    uint8_t contact_id;
-+    uint16_t x;
-+    uint16_t y;
-+};
-+
-+struct bt_touchpad_slot {
-+    uint8_t active;
-+    uint8_t contact_id;
-+    uint16_t x;
-+    uint16_t y;
-+};
-+
-+struct bt_touchpad_state {
-+    struct bt_touchpad_slot slots[BT_TOUCHPAD_SLOTS];
-+    uint8_t fingers_down;
-+    uint8_t buttons;
-+    uint16_t retired_last;
-+    uint8_t ts_started;
-+    uint32_t last_ts21;
-+    uint32_t at_ms;
-+};
-+
-+struct bt_touchpad_batch {
-+    uint8_t data[BT_TOUCHPAD_MAX_OUT][BT_TOUCHPAD_MAX_FRAME];
-+    uint16_t length[BT_TOUCHPAD_MAX_OUT];
-+    unsigned count;
-+};
-+
-+void bt_touchpad_reset(struct bt_touchpad_state *state);
-+
-+/* Returns the number of MTCompactV7 frames in out (0..BT_TOUCHPAD_MAX_OUT). */
-+unsigned bt_touchpad_report(struct bt_touchpad_state *state,
-+                            const uint8_t report[BT_TOUCHPAD_REPORT_LEN],
-+                            uint32_t now_ms,
-+                            struct bt_touchpad_batch *out);
-+
-+#ifdef __cplusplus
-+}
-+#endif
-+
-+#endif /* BT_TOUCHPAD_H */
-diff --git a/scripts/build-gop-legacy-display-27.py b/scripts/build-gop-legacy-display-27.py
-index c70025e..33e40db 100644
---- a/scripts/build-gop-legacy-display-27.py
-+++ b/scripts/build-gop-legacy-display-27.py
-@@ -991,7 +991,7 @@ sources += [KITS / name for name in ('SmmuBypass.h', 'AppsSmmuLock.h', 'UsbProbe
- sources += [KITS / name for name in ('ShengAudioService.cpp', 'ShengAudioAbi.h', 'ShengAudioClient.h', 'ShengSpeakerEffects.h')]
- # The secure world call lock of AdspProbe, VideoProbe, GpuPowerProbe and ShengDevauthProbe.
- sources += [KITS / name for name in ('ShengScm.c', 'ShengScm.h')]
--sources += [KITS / name for name in ('KeyboardCover.cpp', 'KeyboardProbe.cpp', 'KeyboardService.h', 'KeyboardTrace.h', 'KeyboardLink.h', 'TouchLid.h', 'LidClamshell.h', 'ShengPowerPolicy.cpp', 'ShengPowerPolicy.h', 'ShengPowerBus.h', 'ShengSleep.cpp', 'ShengSleep.h', 'ShengSleepSystem.cpp', 'ShengSleepSystem.h', 'ShengLed.cpp', 'ShengLed.h', 'FingerprintProbe.cpp', 'ShengFingerprint.h', 'QcomTeeWire.h', 'Wn8030.c', 'Wn8030.h', 'GeniI2c.c', 'GeniI2c.h')]
-+sources += [KITS / name for name in ('KeyboardCover.cpp', 'KeyboardProbe.cpp', 'KeyboardService.h', 'KeyboardTrace.h', 'KeyboardLink.h', 'TouchLid.h', 'LidClamshell.h', 'ShengPowerPolicy.cpp', 'ShengPowerPolicy.h', 'ShengPowerBus.h', 'ShengSleep.cpp', 'ShengSleep.h', 'ShengSleepSystem.cpp', 'ShengSleepSystem.h', 'ShengLed.cpp', 'ShengLed.h', 'FingerprintProbe.cpp', 'ShengFingerprint.h', 'QcomTeeWire.h', 'Wn8030.c', 'Wn8030.h', 'GeniI2c.c', 'GeniI2c.h', 'bt_touchpad.c', 'bt_touchpad.h')]
- if USE_UPSTREAM_QCOM_DEVAUTH:
-     sources += [KITS / 'QcomDevAuth.cpp', KITS / 'QcomTeeWire.h']
- if MACOS:

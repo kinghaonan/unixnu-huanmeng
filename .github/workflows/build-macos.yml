@@ -621,6 +621,7 @@ jobs:
             -Wl,-fatal_warnings -Wl,-no_inits \
             -framework IOKit -framework CoreFoundation \
             workspace/sheng-bt-touchpad/sheng-bt-trackpad.c \
+            workspace/sheng-bt-touchpad/bt_touchpad.c \
             -o workspace/sheng-bt-touchpad/sheng-bt-trackpad
           codesign --force --sign - --pagesize 16384 \
             --identifier org.unixnu.sheng-bt-trackpad \

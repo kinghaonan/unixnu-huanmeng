@@ -18,14 +18,14 @@ This bundle adds:
     multitouch descriptor, `Built-In`, and the touchpad surface feature report
     `0xD9` changed from `9350 x 5550` to `12800 x 6300`), created at boot on
     `IOHIDResource`;
-  - the host-tested `bt_touchpad.c` translator (17-byte report ID 6 ->
-    `MTCompactV7` 0x31);
-  - a writable `kern.unixnu_bt_touch` sysctl (root-only) for one 17-byte report.
-- **User-space reader** (`sheng-bt-trackpad.c`): matches the Bluetooth HID device
-  by VID `0x3151` / PID `0x1020` with `IOHIDManager` (the device's primary usage is
-  keyboard `1/6`), listens for report ID 6, and writes each report to
-  `kern.unixnu_bt_touch`.  It does **not** seize the device and does not interfere
-  with the keyboard's event driver.
+  - a writable `kern.unixnu_bt_touch` sysctl (root-only) that accepts one
+    `MTCompactV7` frame and injects it into the virtual trackpad.
+- **User-space reader** (`sheng-bt-trackpad.c` + `bt_touchpad.c`): matches the
+  Bluetooth HID device by VID `0x3151` / PID `0x1020` with `IOHIDManager` (the
+  device's primary usage is keyboard `1/6`), listens for report ID 6, translates
+  the 17-byte report to `MTCompactV7` frames in user space, and writes each frame
+  to `kern.unixnu_bt_touch`.  It does **not** seize the device and does not
+  interfere with the keyboard's event driver.
 
 The daemon runs as a root `LaunchDaemon` and is packaged by the build workflow's
 `sheng-runtime-fix` runtime job.  It is signed with
@@ -43,12 +43,14 @@ Put both directories at the root of the workspace repository
 
 - `runtime_fixes = true` (the workflow default) — stages the reader binary and both
   LaunchDaemons;
-- `device_ref = 367aba21016358c0ad2ce2d08fef32a514ab0136` and
-  `core_ref = 716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa` (the workflow defaults) — the
-  patches are generated for these pins.
+- `device_ref = 367aba21016358c0ad2ce2d08fef32a514ab0136`,
+  `core_ref = 716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa` and
+  `native_metal_ref = 075856095fb2deae8e5b3e92da80a7fcae8124ed` (the workflow
+  defaults) — the patches are generated for these pins.
 
 The workflow applies `sheng-bt-touchpad/device.patch` to the `device` checkout before
-building and compiles/signs `sheng-bt-trackpad` on the macOS runner.
+building and compiles/signs `sheng-bt-trackpad` (with `bt_touchpad.c`) on the macOS
+runner.
 
 ## Verification on the tablet
 
@@ -82,7 +84,7 @@ native Apple multitouch; the physical keyboard remains with the system driver.
 
 ## Host test of the translator
 
-The same `bt_touchpad.c` that the device patch places in `package/` is included here
+The same `bt_touchpad.c` that is compiled into the user-space reader is included here
 with its host test:
 
 ```sh
@@ -105,7 +107,10 @@ and coordinate clamping under ASan/UBSan.
 - The virtual trackpad's D9 surface was derived from the HID physical units
   (`0x11`, exponent `-2`): logical X 0..1414 = 12.80 cm, Y 0..700 = 6.30 cm.
   The logical-to-MT mapping is in `bt_touchpad.c`.
+- The translator moved from the kernel to the user-space reader because the first
+  kernel build exceeded the Apple kernelcache `__PRELINK_TEXT` window by 0x3b8
+  bytes (`No room for 0x1dbf08 bytes ... largest free run is 0x1db750`).  The kernel
+  now only carries the virtual trackpad, its probe and the frame-injection sysctl.
 - The kernel patch was written against the author's pinned `UniXNU-sheng` commit.
   If the workflow's `device_ref` moves, regenerate the patch from the current
-  `KeyboardCover.cpp`/`KeyboardProbe.cpp`/`BootDiagExport.c`/`LegacyDisplayProbe.cpp`
-  and `scripts/build-gop-legacy-display-27.py`.
+  `KeyboardCover.cpp`/`KeyboardProbe.cpp`/`BootDiagExport.c`/`LegacyDisplayProbe.cpp`.
