@@ -1,6 +1,8 @@
 # Applied to [os_overrides."macos-27.3-26C5035r"."payload"."runtime"] by the workflow.
 # When set, build-boot-runtime.py stages the files of the directory given by
-# runtime_job_dir below "bin" and "Library/LaunchDaemons" in the payload addon; the kernel
-# writes them into /private/var/ngpu and /Library/LaunchDaemons on boot.
+# runtime_job_dir below "bin", "Library/LaunchDaemons" and "state" in the payload addon; the
+# kernel writes them into /private/var/ngpu and /Library/LaunchDaemons on boot.
+# The workflow replaces the placeholder below with an absolute path to
+# device/sheng-runtime-fix-jobs; a relative path from the copied build tree would not resolve.
 runtime_jobs = true
 runtime_job_dir = "sheng-runtime-fix/jobs"

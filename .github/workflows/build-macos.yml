@@ -682,8 +682,9 @@ jobs:
           if anchor not in t:
               raise SystemExit('macOS runtime section not found in board.toml')
           if 'runtime_job_dir' not in t:
+              job_abs = str(Path('device/sheng-runtime-fix-jobs').resolve())
               insert = (fix / 'board-fix.toml').read_text().strip().replace(
-                  '"sheng-runtime-fix/jobs"', '"device/sheng-runtime-fix-jobs"')
+                  '"sheng-runtime-fix/jobs"', f'"{job_abs}"')
               lines = t.splitlines()
               out, placed = [], False
               for line in lines:
