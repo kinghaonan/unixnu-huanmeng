@@ -44,9 +44,13 @@ static void bt_pack_contact(uint8_t c[9], uint16_t x, uint16_t y,
         (int32_t)(((uint32_t)x * (BT_TOUCHPAD_SURFACE_WIDTH / 2u) +
                    (BT_TOUCHPAD_X_MAX / 2u)) / BT_TOUCHPAD_X_MAX) -
         (int32_t)(BT_TOUCHPAD_SURFACE_WIDTH / 4u);
-    /* y: raw 0..700 -> surface 0..6300 (0.01 mm).  MT y = raw_y * 2 + 5000. */
+    /* y: raw 0..700 -> surface 0..6300 (0.01 mm).  MT y = raw_y * 2 + 5000.
+     * This panel reports Y with the opposite sign from the MT surface
+     * convention, so mirror it; otherwise a single-finger drag runs vertically
+     * backwards on screen.  (350 is the midpoint, so it still maps to -925.) */
     const int32_t raw_y =
-        ((int32_t)y * (int32_t)(BT_TOUCHPAD_SURFACE_HEIGHT / BT_TOUCHPAD_Y_MAX) - 5000) / 2;
+        ((int32_t)(BT_TOUCHPAD_Y_MAX - y) *
+             (int32_t)(BT_TOUCHPAD_SURFACE_HEIGHT / BT_TOUCHPAD_Y_MAX) - 5000) / 2;
 
     const uint32_t ux = (uint32_t)raw_x & 0x1fffu;
     const uint32_t uy = (uint32_t)raw_y & 0x1fffu;
