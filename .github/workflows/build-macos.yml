@@ -979,6 +979,14 @@ jobs:
           if [ -d userdata-sparse ]; then ls -la userdata-sparse > userdata-sparse/MANIFEST.txt; fi
           cat SHA256SUMS
 
+      - name: Upload flashable payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-payload
+          path: artifacts/payload.img
+          if-no-files-found: error
+          retention-days: 7
+
       - uses: actions/upload-artifact@v4
         with:
           name: sheng-macos-27
